@@ -1,6 +1,6 @@
 package sgp22
 
-var rspErrors = []StatusCodeData{
+var rspErrors = []struct{ SubjectCode, ReasonCode, Message string }{
 	{"8.1", "4.8", "eUICC does not have sufficient space for this Profile"},
 	{"8.1", "6.1", "eUICC signature is invalid or serverChallenge is invalid"},
 	{"8.1.1", "2.2", "Indicates that the EID is missing in the context of this order (SM-DS address provided or MatchingID value is empty)"},

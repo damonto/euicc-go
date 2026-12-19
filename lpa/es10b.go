@@ -1,6 +1,7 @@
 package lpa
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,48 +18,118 @@ func (c *Client) EUICCChallenge() ([]byte, error) {
 	return euiccChallenge.Challenge, nil
 }
 
-// EUICCInfo1 retrieves the eUICC information (version 1).
-//
-// See https://aka.pw/sgp22/v2.5#page=187 (Section 5.7.8, ES10b.GetEUICCInfo)
-func (c *Client) EUICCInfo1() (*bertlv.TLV, error) {
-	euiccInfo1, err := sgp22.InvokeAPDU(c.APDU, &sgp22.GetEuiccInfoRequest{Version: 1})
-	if err != nil {
+// EUICCInfo1 reads the RSP version and CI key identifiers in card preference order.
+func (c *Client) EUICCInfo1() (*sgp22.EUICCInfo1, error) {
+	var info sgp22.EUICCInfo1
+	if err := c.APDU.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
 		return nil, err
 	}
-	return euiccInfo1.Response, nil
+	return &info, nil
 }
 
-// EUICCInfo2 retrieves the eUICC information (version 2).
-//
-// See https://aka.pw/sgp22/v2.5#page=187 (Section 5.7.8, ES10b.GetEUICCInfo)
-func (c *Client) EUICCInfo2() (*bertlv.TLV, error) {
-	euiccInfo1, err := sgp22.InvokeAPDU(c.APDU, &sgp22.GetEuiccInfoRequest{Version: 2})
-	if err != nil {
+// EUICCInfo2 reads the card versions, resources, capabilities and certification information.
+func (c *Client) EUICCInfo2() (*sgp22.EUICCInfo2, error) {
+	var info sgp22.EUICCInfo2
+	if err := c.APDU.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion2}, &info); err != nil {
 		return nil, err
 	}
-	return euiccInfo1.Response, nil
+	return &info, nil
 }
 
-// AuthenticateClient authenticates the client to the eUICC.
+// AuthenticateClient authenticates the server to the eUICC, then sends the card response to the SM-DP+.
 //
-// See https://aka.pw/sgp22/v2.5#page=195 (Section 5.7.13, ES10b.AuthenticateClient)
+// See https://aka.pw/sgp22/v2.5#page=195 (Section 5.7.13, ES10b.AuthenticateServer)
 func (c *Client) AuthenticateClient(address *url.URL, request *sgp22.AuthenticateServerRequest) (*sgp22.ES9AuthenticateClientResponse, error) {
-	authenticateClientRequest, err := sgp22.InvokeAPDU(c.APDU, request)
+	response, err := c.authenticate(address, request)
 	if err != nil {
 		return nil, err
 	}
-	return sgp22.InvokeHTTP(c.HTTP, address, authenticateClientRequest)
+	if response.EventEntries != nil {
+		return nil, errors.New("expected SM-DP+ download metadata, received SM-DS events")
+	}
+	return response, nil
 }
+
+func (c *Client) authenticate(address *url.URL, request *sgp22.AuthenticateServerRequest) (*sgp22.ES9AuthenticateClientResponse, error) {
+	if err := validateServer(address); err != nil {
+		return nil, err
+	}
+	if request == nil {
+		return nil, errors.New("missing authentication request")
+	}
+	if err := checkIdentity(request, address.Host, ""); err != nil {
+		return nil, err
+	}
+	card, err := sgp22.InvokeAPDU(c.APDU, request)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := sgp22.InvokeHTTP(c.HTTP, address, card)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAuthenticationReply(resp, request.TransactionID); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// The same authenticateClient endpoint returns either an SM-DS event list
+// (which may be empty) or SM-DP+ profile download data.
+func validateAuthenticationReply(resp *sgp22.ES9AuthenticateClientResponse, id []byte) error {
+	if !bytes.Equal(resp.TransactionID, id) {
+		return errors.New("authenticateClient transaction ID mismatch")
+	}
+	if resp.EventEntries != nil {
+		if resp.ProfileMetadata != nil || resp.Signed2 != nil || resp.Signature2 != nil || resp.Certificate != nil {
+			return errors.New("ambiguous RSP server response")
+		}
+		for _, entry := range resp.EventEntries {
+			if entry == nil || !validFQDN(entry.Address) || entry.EventID == "" {
+				return errors.New("invalid SM-DS event")
+			}
+		}
+		return nil
+	}
+	if !hasTag(resp.ProfileMetadata, bertlv.ContextSpecific.Constructed(37)) {
+		return errors.New("invalid profileMetadata")
+	}
+	if !hasTag(resp.Signed2, bertlv.Universal.Constructed(16)) {
+		return errors.New("invalid smdpSigned2")
+	}
+	if !validSignature(resp.Signature2) {
+		return errors.New("invalid smdpSignature2")
+	}
+	if !hasTag(resp.Certificate, bertlv.Universal.Constructed(16)) {
+		return errors.New("invalid smdpCertificate")
+	}
+	return nil
+}
+
+var errBPPTransactionMismatch = errors.New("BPP transaction ID mismatch")
 
 // PrepareDownload prepares the eUICC for a profile download.
 //
-// See https://aka.pw/sgp22/v2.5#page=184 (Section 5.7.13, ES10b.PrepareDownload)
+// See https://aka.pw/sgp22/v2.5#page=184 (Section 5.7.5, ES10b.PrepareDownload)
 func (c *Client) PrepareDownload(address *url.URL, request *sgp22.PrepareDownloadRequest) (*sgp22.ES9BoundProfilePackageResponse, error) {
+	if err := validateServer(address); err != nil {
+		return nil, err
+	}
+	if request == nil {
+		return nil, errors.New("missing download request")
+	}
 	boundProfilePackageRequest, err := sgp22.InvokeAPDU(c.APDU, request)
 	if err != nil {
 		return nil, err
 	}
-	return sgp22.InvokeHTTP(c.HTTP, address, boundProfilePackageRequest)
+	pkg, err := sgp22.InvokeHTTP(c.HTTP, address, boundProfilePackageRequest)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(pkg.TransactionID, request.TransactionID) {
+		return nil, errBPPTransactionMismatch
+	}
+	return pkg, nil
 }
 
 // ListNotification retrieves a list of notifications from the eUICC.

@@ -37,7 +37,7 @@ func TestES9AuthenticateClientRequestUnmarshalAuthenticateResponseError(t *testi
 	}
 }
 
-func TestES9AuthenticateClientRequestUnmarshalAuthenticateResponseOk(t *testing.T) {
+func TestES9AuthenticateClientRequestRejectsEmptySuccess(t *testing.T) {
 	var tlv bertlv.TLV
 	if err := tlv.UnmarshalBinary([]byte{
 		0xBF, 0x38, 0x02,
@@ -50,7 +50,7 @@ func TestES9AuthenticateClientRequestUnmarshalAuthenticateResponseOk(t *testing.
 	if err := request.UnmarshalBERTLV(&tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
 	}
-	if err := request.Valid(); err != nil {
+	if err := request.Valid(); !errors.Is(err, ErrUnexpectedTag) {
 		t.Errorf("Valid() error = %v", err)
 	}
 	if request.Response != &tlv {
@@ -83,5 +83,17 @@ func TestES9AuthenticateClientRequestUnmarshalUnexpectedTag(t *testing.T) {
 
 	if err := request.UnmarshalBERTLV(tlv); !errors.Is(err, ErrUnexpectedTag) {
 		t.Errorf("UnmarshalBERTLV() error = %v, want unexpected tag", err)
+	}
+}
+
+func TestCancelSessionCardError(t *testing.T) {
+	req := ES9CancelSessionRequest{TransactionID: HexString{1}}
+	reply := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(65), bertlv.NewValue(bertlv.ContextSpecific.Primitive(1), []byte{5}))
+	if err := req.UnmarshalBERTLV(reply); err != nil {
+		t.Fatal(err)
+	}
+	var cardErr *CardOperationError
+	if err := req.Valid(); !errors.As(err, &cardErr) || cardErr.Code != 5 {
+		t.Fatalf("cancel response: %v", err)
 	}
 }

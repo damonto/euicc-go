@@ -15,14 +15,15 @@ import (
 
 const (
 	maxLogicalChannel  = 19
-	maxMSS             = 254
+	maxMSS             = 255
 	maxStoreDataBlocks = 256
 )
 
 // SmartCardChannel provides serialized access to a smart card. Driver
 // constructors configure channels without opening their transports; Connect
 // performs the I/O needed to establish a session. SmartCardChannel is not safe
-// for concurrent use; callers must serialize all operations, including
+// for concurrent use. A channel implementing ProactiveCommandPending(byte) receives
+// the response length signalled by 91xx for terminal handling. Callers must serialize all operations, including
 // Disconnect.
 type SmartCardChannel interface {
 	Connect() error
@@ -66,6 +67,10 @@ func (t *transmitter) Transmit(request bertlv.Marshaler, response bertlv.Unmarsh
 	bs, err = t.TransmitRaw(bs)
 	if err != nil {
 		return err
+	}
+	// Give byte-oriented responses the original encoding before parsing TLV lengths.
+	if raw, ok := response.(sgp22.ResponseAPDUUnmarshaler); ok {
+		return raw.UnmarshalResponseAPDU(bs)
 	}
 	var tlv bertlv.TLV
 	if err := tlv.UnmarshalBinary(bs); err != nil {
@@ -145,7 +150,7 @@ func disconnectChannel(channel SmartCardChannel) error {
 
 func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
 	var responseData bytes.Buffer
-	request := wwanapdu.Request{CLA: 0x80, INS: 0xE2}
+	request := wwanapdu.Request{CLA: 0x80, INS: 0xE2, Le: new(byte)}
 	var response wwanapdu.Response
 	blockCount := 0
 	if len(command) > 0 {
@@ -167,8 +172,8 @@ func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
 			return nil, err
 		}
 		block++
+		responseData.Write(response.Data())
 		if !response.HasMore() {
-			responseData.Write(response.Data()) // bytes.Buffer.Write always returns a nil error.
 			continue
 		}
 		if err := t.readCommandResponse(&responseData, response.SW2()); err != nil {
@@ -185,23 +190,22 @@ func (t *cardTransmitter) transmitAPDU(request *wwanapdu.Request) (wwanapdu.Resp
 		return nil, err
 	}
 	ctx := context.Background()
-	debug := t.logger.Enabled(ctx, slog.LevelDebug)
-	if debug {
-		t.logger.DebugContext(ctx, "[APDU] sending", "command", fmt.Sprintf("%X", command))
-	}
+	t.logger.DebugContext(ctx, "send APDU", "ins", request.INS, "length", len(command))
 	b, err := t.channel.Transmit(command)
-	if debug {
-		if err != nil {
-			t.logger.DebugContext(ctx, "[APDU] received", "response", fmt.Sprintf("%X", b), "error", err)
-		} else {
-			t.logger.DebugContext(ctx, "[APDU] received", "response", fmt.Sprintf("%X", b))
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
+	if len(b) < 2 {
+		return nil, errors.New("missing APDU status word")
+	}
 	response := wwanapdu.Response(b)
-	if !response.OK() && !response.HasMore() {
+	if response.SW1() == 0x91 {
+		if listener, ok := t.channel.(interface{ ProactiveCommandPending(byte) }); ok {
+			listener.ProactiveCommandPending(response.SW2())
+		}
+	}
+	t.logger.DebugContext(ctx, "receive APDU", "status", fmt.Sprintf("%04X", response.SW()), "length", len(b))
+	if !response.OK() && response.SW1() != 0x91 && !response.HasMore() {
 		err = fmt.Errorf("returned an unexpected response with status %04X", response.SW())
 	}
 	return response, err

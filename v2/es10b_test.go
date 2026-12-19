@@ -109,6 +109,19 @@ func TestPrepareDownloadRequestNeedConfirmationCodeUsesBooleanTag(t *testing.T) 
 	}
 }
 
+func TestActivationCodeRequiresConfirmationWhenServerFlagIsFalse(t *testing.T) {
+	request := PrepareDownloadRequest{
+		Signed2:                  bertlv.NewChildren(bertlv.Universal.Constructed(16), bertlv.NewValue(bertlv.Universal.Primitive(1), []byte{0})),
+		ConfirmationCodeRequired: true,
+	}
+	if required, err := request.NeedConfirmationCode(); err != nil || !required {
+		t.Fatalf("NeedConfirmationCode() = %v, %v", required, err)
+	}
+	if _, err := request.HashedConfirmationCode(); err == nil {
+		t.Fatal("expected an error for a missing required confirmation code")
+	}
+}
+
 func TestPrepareDownloadRequestNeedConfirmationCodeRejectsInvalidEncoding(t *testing.T) {
 	request := &PrepareDownloadRequest{Signed2: bertlv.NewChildren(
 		bertlv.ContextSpecific.Constructed(0),
@@ -271,5 +284,99 @@ func TestAuthenticateServerRequestRejectsInvalidIMEI(t *testing.T) {
 
 	if err == nil {
 		t.Error("MarshalBERTLV() error = nil for invalid IMEI")
+	}
+}
+
+func TestNotificationEventRejectsUnknownBit(t *testing.T) {
+	// Bit 256 would become the install event if narrowed to a byte before validation.
+	data := make([]byte, 34)
+	data[0], data[33] = 7, 0x80
+	event := NotificationEventDelete
+	if err := event.UnmarshalBinary(data); err == nil || event != NotificationEventDelete {
+		t.Fatalf("unknown bit: got event %v, error %v", event, err)
+	}
+}
+
+func TestAuthenticateServerRequestContextParameters(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		id         IMEI
+		matchingID []byte
+		want       []byte
+	}{
+		{
+			name: "TAC only",
+			id:   IMEI{1, 2, 3, 4},
+			want: []byte{0xa0, 10, 0xa1, 8, 0x80, 4, 1, 2, 3, 4, 0xa1, 0},
+		},
+		{
+			name:       "matching ID and full IMEI",
+			id:         IMEI{1, 2, 3, 4, 5, 6, 7, 8},
+			matchingID: []byte("A"),
+			want:       []byte{0xa0, 23, 0x80, 1, 'A', 0xa1, 18, 0x80, 4, 1, 2, 3, 4, 0xa1, 0, 0x82, 8, 1, 2, 3, 4, 5, 6, 7, 8},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := AuthenticateServerRequest{IMEI: tt.id, MatchingID: tt.matchingID}
+			raw, err := req.MarshalBERTLV()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := raw.First(bertlv.ContextSpecific.Constructed(0)).Bytes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Fatalf("context parameters = %x, want %x", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInstallationResultDecodesOutcomeAtomically(t *testing.T) {
+	constructed := bertlv.ContextSpecific.Constructed
+	primitive := bertlv.ContextSpecific.Primitive
+	aid := []byte{1, 2, 3, 4, 5}
+	success := bertlv.NewChildren(constructed(0),
+		bertlv.NewValue(TagISDPAID, aid),
+		bertlv.NewValue(bertlv.Universal.Primitive(4), nil),
+	)
+	signed := func(choice *bertlv.TLV) *bertlv.TLV {
+		return bertlv.NewChildren(constructed(55),
+			bertlv.NewChildren(constructed(39),
+				bertlv.NewValue(primitive(0), []byte{1}),
+				notificationMetadataTLV(),
+				bertlv.NewValue(bertlv.Universal.Primitive(6), []byte{42, 3}),
+				bertlv.NewChildren(constructed(2), choice),
+			),
+			bertlv.NewValue(bertlv.Application.Primitive(55), make([]byte, 64)),
+		)
+	}
+	var result LoadBoundProfilePackageResponse
+	ok := signed(success)
+	if err := result.UnmarshalBERTLV(ok); err != nil {
+		t.Fatal(err)
+	}
+	failure := bertlv.NewChildren(constructed(1), bertlv.NewValue(primitive(0), []byte{5}))
+	if err := result.UnmarshalBERTLV(signed(failure)); err == nil {
+		t.Fatal("accepted failure with missing error reason")
+	}
+	if result.SignedResult != ok || result.Valid() != nil || !bytes.Equal(result.ISDPAID(), aid) {
+		t.Fatal("malformed input replaced the previous successful result")
+	}
+	failure.Children = append(failure.Children, bertlv.NewValue(primitive(1), []byte{10}))
+	raw, err := signed(failure).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := result.UnmarshalBinary(raw); err != nil {
+		t.Fatal(err)
+	}
+	var cardErr *LoadBoundProfilePackageError
+	if !errors.As(result.Valid(), &cardErr) || cardErr.BPPCommandID != BPPCommandIDLoadProfileElements || cardErr.ErrorReason != BPPErrorReasonInstallFailedDueToInsufficientMemoryForProfile {
+		t.Fatalf("unexpected installation failure: %v", result.Valid())
+	}
+	if result.ISDPAID() != nil {
+		t.Fatal("failed installation retained the previous ISD-P AID")
 	}
 }

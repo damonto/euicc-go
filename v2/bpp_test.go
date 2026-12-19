@@ -34,6 +34,14 @@ func TestSegmentedBoundProfilePackage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadBoundProfilePackage(%q) error = %v", fixture.BPP, err)
 			}
+			meta, err := BoundMetadata(bpp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var info ProfileInfo
+			if err := info.UnmarshalBERTLV(meta); err != nil {
+				t.Fatal(err)
+			}
 			expectedSegments, err := loadSegmentedBoundProfilePackage(fixture.SBPP)
 			if err != nil {
 				t.Fatalf("loadSegmentedBoundProfilePackage(%q) error = %v", fixture.SBPP, err)

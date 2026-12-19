@@ -43,7 +43,7 @@ func (tlv *TLV) String() string {
 }
 
 func (tlv *TLV) MarshalValue(marshaler encoding.BinaryMarshaler) error {
-	if !tlv.Tag.Primitive() {
+	if tlv == nil || !tlv.Tag.Primitive() {
 		return errors.New("cannot marshal value on constructed")
 	}
 	var err error
@@ -52,7 +52,7 @@ func (tlv *TLV) MarshalValue(marshaler encoding.BinaryMarshaler) error {
 }
 
 func (tlv *TLV) UnmarshalValue(unmarshaler encoding.BinaryUnmarshaler) error {
-	if !tlv.Tag.Primitive() {
+	if tlv == nil || !tlv.Tag.Primitive() {
 		return errors.New("cannot unmarshal value on constructed")
 	}
 	return unmarshaler.UnmarshalBinary(tlv.Value)

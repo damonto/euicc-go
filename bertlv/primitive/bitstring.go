@@ -59,3 +59,11 @@ func MarshalBitString(bits []bool) encoding.BinaryMarshaler {
 		return data, nil
 	})
 }
+
+// MarshalNamedBits encodes an ASN.1 named bit list using DER (X.690 §11.2.2).
+func MarshalNamedBits(bits []bool) encoding.BinaryMarshaler {
+	for len(bits) > 0 && !bits[len(bits)-1] {
+		bits = bits[:len(bits)-1]
+	}
+	return MarshalBitString(bits)
+}

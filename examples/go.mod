@@ -7,6 +7,6 @@ replace github.com/damonto/euicc-go => ..
 require github.com/damonto/euicc-go v1.1.2
 
 require (
-	github.com/damonto/wwan-go v0.0.1 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	github.com/damonto/wwan-go v0.1.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )

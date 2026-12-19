@@ -3,7 +3,6 @@ package sgp22
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/damonto/euicc-go/bertlv"
@@ -25,31 +24,26 @@ func (r *ProfileInfoListRequest) CardResponse() *ProfileInfoListResponse {
 }
 
 func (r *ProfileInfoListRequest) MarshalBERTLV() (*bertlv.TLV, error) {
-	request := bertlv.NewChildrenIter(bertlv.ContextSpecific.Constructed(45), func(yield func(*bertlv.TLV) bool) {
-		if r.SearchCriteria != nil {
-			if !yield(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), r.SearchCriteria)) {
-				return
-			}
-		}
-		if tags := slices.Concat(r.uniqueTags(r.Tags)...); len(tags) > 0 {
-			yield(bertlv.NewValue(bertlv.Application.Primitive(28), tags))
-		}
-	})
+	request := bertlv.NewChildren(r.Tag())
+	if r.SearchCriteria != nil {
+		request.Children = append(request.Children, bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), r.SearchCriteria))
+	}
+	if tags := encodeTagList(r.Tags); len(tags) > 0 {
+		request.Children = append(request.Children, bertlv.NewValue(bertlv.Application.Primitive(28), tags))
+	}
 	return request, nil
 }
 
-func (r *ProfileInfoListRequest) uniqueTags(tags []bertlv.Tag) []bertlv.Tag {
-	slow := 0
-	seen := make(map[byte]bool)
-	for fast := range tags {
-		fb := byte(tags[fast].Value())
-		if !seen[fb] {
-			seen[fb] = true
-			tags[slow] = tags[fast]
-			slow++
+func encodeTagList(tags []bertlv.Tag) []byte {
+	var unique []byte
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		if !seen[string(tag)] {
+			unique = append(unique, tag...)
+			seen[string(tag)] = true
 		}
 	}
-	return tags[:slow]
+	return unique
 }
 
 type ProfileInfoListResponse struct {
@@ -65,6 +59,9 @@ func (r *ProfileInfoListResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 		return r.Valid()
 	}
 	tlv = tlv.First(bertlv.ContextSpecific.Constructed(0))
+	if tlv == nil {
+		return ErrUnexpectedTag
+	}
 	var profile *ProfileInfo
 	profiles := make([]*ProfileInfo, 0, len(tlv.Children))
 	for _, child := range tlv.Children {
@@ -207,13 +204,13 @@ type EuiccMemoryResetRequest struct {
 }
 
 func (r *EuiccMemoryResetRequest) CardResponse() *EuiccMemoryResetResponse {
-	return new(EuiccMemoryResetResponse)
+	return &EuiccMemoryResetResponse{resetAddress: r.ResetDefaultSMDPAddress}
 }
 
 func (r *EuiccMemoryResetRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	resetOptions, err := bertlv.MarshalValue(
 		bertlv.ContextSpecific.Primitive(2),
-		primitive.MarshalBitString([]bool{
+		primitive.MarshalNamedBits([]bool{
 			r.DeleteOperationalProfiles,
 			r.DeleteFieldLoadedTestProfiles,
 			r.ResetDefaultSMDPAddress,
@@ -230,7 +227,8 @@ func (r *EuiccMemoryResetRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 }
 
 type EuiccMemoryResetResponse struct {
-	Result EuiccMemoryResetResult
+	resetAddress bool
+	Result       EuiccMemoryResetResult
 }
 
 func (r *EuiccMemoryResetResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
@@ -246,6 +244,9 @@ func (r *EuiccMemoryResetResponse) Valid() error {
 	case EuiccMemoryResetResultOK:
 		return nil
 	case EuiccMemoryResetResultNothingToDelete:
+		if r.resetAddress {
+			return nil
+		}
 		return ErrNothingToDelete
 	case EuiccMemoryResetResultCATBusy:
 		return ErrCatBusy
@@ -290,6 +291,9 @@ func (r *GetEuiccDataResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if tlv = tlv.First(bertlv.Application.Primitive(26)); tlv == nil {
 		return errors.New("no eid found")
 	}
+	if len(tlv.Value) != 16 {
+		return errors.New("EID must be 16 bytes")
+	}
 	r.EID = tlv.Value
 	return nil
 }
@@ -318,7 +322,7 @@ func (r *SetNicknameRequest) Valid() error {
 	if !utf8.Valid(r.Nickname) {
 		return errors.New("nickname is not valid UTF-8")
 	}
-	if len(r.Nickname) > 64 {
+	if utf8.RuneCount(r.Nickname) > 64 {
 		return errors.New("nickname is too long")
 	}
 	return nil

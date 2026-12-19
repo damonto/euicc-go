@@ -1,98 +1,71 @@
 package driver
 
 import (
-	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/damonto/euicc-go/http/rootci"
 )
 
-// LoggingRoundTripper logs complete HTTP request and response bodies at debug
-// level. It preserves the concurrency guarantees of the underlying transport.
 type LoggingRoundTripper struct {
 	transport http.RoundTripper
 	logger    *slog.Logger
 }
 
-// NewLoggingRoundTripper returns a transport that trusts rootCAs and logs raw
-// HTTP bodies when debug logging is enabled. Logger must not be nil.
-func NewLoggingRoundTripper(rootCAs *x509.CertPool, logger *slog.Logger) *LoggingRoundTripper {
+func newLoggingRoundTripper(roots *x509.CertPool, logger *slog.Logger) *LoggingRoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: rootCAs}
-	return &LoggingRoundTripper{
-		logger:    logger,
-		transport: transport,
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	revocations := newRevocationChecker()
+	transport.TLSClientConfig = &tls.Config{
+		RootCAs:          roots,
+		MinVersion:       tls.VersionTLS12,
+		MaxVersion:       tls.VersionTLS12,
+		CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []tls.CurveID{tls.CurveP256},
+		VerifyConnection: revocations.verify,
+	}
+	return &LoggingRoundTripper{transport: transport, logger: logger}
+}
+
+func (t *LoggingRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, errors.New("RSP requires HTTPS")
+	}
+	response, err := t.transport.RoundTrip(r)
+	if err == nil {
+		t.logger.DebugContext(r.Context(), "RSP HTTP response", "host", r.URL.Hostname(), "status", response.StatusCode)
+	}
+	return response, err
+}
+
+func (t *LoggingRoundTripper) CloseIdleConnections() {
+	if closer, ok := t.transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
 	}
 }
 
-// RoundTrip implements http.RoundTripper.
-func (l *LoggingRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	transportRequest := request.Clone(request.Context())
-	// workaround: Orange PL notification address contains space in the host.
-	transportRequest.URL.Host = strings.ReplaceAll(transportRequest.URL.Host, " ", "")
-
-	debug := l.logger.Enabled(request.Context(), slog.LevelDebug)
-	if debug {
-		body, err := readAndClose(request.Body)
+func NewHTTPClient(logger *slog.Logger, timeout time.Duration, roots *x509.CertPool) (*http.Client, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if roots == nil {
+		var err error
+		roots, err = rootci.TrustedRootCAs()
 		if err != nil {
-			return nil, fmt.Errorf("read HTTP request body: %w", err)
+			return nil, err
 		}
-		if request.Body != nil {
-			transportRequest.Body = io.NopCloser(bytes.NewReader(body))
-		}
-		l.logger.DebugContext(request.Context(), "[HTTP] sending request to", "url", transportRequest.URL.String(), "body", string(body))
-	}
-
-	response, err := l.transport.RoundTrip(transportRequest)
-	if err != nil {
-		return nil, err
-	}
-	if !debug {
-		return response, nil
-	}
-
-	rb, err := readAndClose(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read HTTP response body: %w", err)
-	}
-	response.Body = io.NopCloser(bytes.NewReader(rb))
-	l.logger.DebugContext(request.Context(), "[HTTP] received response from", "url", transportRequest.URL.String(), "body", string(rb))
-	return response, nil
-}
-
-func readAndClose(body io.ReadCloser) ([]byte, error) {
-	if body == nil {
-		return nil, nil
-	}
-	data, err := io.ReadAll(body)
-	return data, errors.Join(err, body.Close())
-}
-
-// CloseIdleConnections closes idle connections held by the underlying
-// transport.
-func (l *LoggingRoundTripper) CloseIdleConnections() {
-	if transport, ok := l.transport.(interface{ CloseIdleConnections() }); ok {
-		transport.CloseIdleConnections()
-	}
-}
-
-// NewHTTPClient creates an HTTP client configured with the trusted eSIM root
-// certificates and raw debug logging. Logger must not be nil.
-func NewHTTPClient(logger *slog.Logger, timeout time.Duration) (*http.Client, error) {
-	rootCAs, err := rootci.TrustedRootCAs()
-	if err != nil {
-		return nil, fmt.Errorf("load trusted root CAs: %w", err)
 	}
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: NewLoggingRoundTripper(rootCAs, logger),
+		Timeout:       timeout,
+		Transport:     newLoggingRoundTripper(roots.Clone(), logger),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }

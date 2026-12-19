@@ -1,348 +1,200 @@
 # eUICC Go
 
-`euicc-go` is a Go library for working with GSMA RSP / eUICC profile
-management. The code is organized around SGP.22 v2.x, with a high-level LPA
-client, protocol message types, BER-TLV helpers, and several smart-card
-transport drivers.
+`euicc-go` is a Go library for managing eSIM profiles with the GSMA SGP.22 v2.x protocols.
+Use the Local Profile Assistant (`lpa`) to read a card, download and manage profiles,
+discover pending downloads through SM-DS, and deliver notifications to an SM-DP+.
 
-The project is currently a library and example program, not a complete
-end-user CLI.
+## Quick start
 
-## Features
-
-- LPA client for common ES10a / ES10b / ES10c, ES9+, and ES11 flows.
-- Profile download flow with progress, confirmation, and confirmation-code
-  callbacks.
-- Profile operations: list, enable, disable, delete, set nickname, memory
-  reset, and EID retrieval.
-- Notification operations: list local notifications, retrieve pending
-  notification payloads, send notification to SM-DP+, and remove sent
-  notifications from the eUICC list.
-- Discovery through SM-DS.
-- SGP.22 v2 message models for APDU and HTTP request/response encoding.
-- Bound Profile Package segmentation for ES10b `LoadBoundProfilePackage`.
-- ASN.1 BER-TLV parser and builder used by the RSP protocol implementation.
-- Smart-card channels over CCID / PCSC, AT serial, MBIM, Qualcomm QMI, and
-  Qualcomm QRTR.
-- HTTP client configured with bundled eUICC CI root certificates.
-
-## Packages
-
-| Package | Purpose |
-| --- | --- |
-| `lpa` | High-level Local Profile Assistant client. This is the main package most callers should use. |
-| `v2` | SGP.22 v2.x APDU / HTTP message types, identifiers, profile types, notification types, and errors. |
-| `driver` | Shared smart-card channel and APDU transmitter interfaces. |
-| `driver/iso7816` | ISO 7816 logical-channel adapter for raw APDU transports. |
-| `driver/ccid` | CCID / PCSC reader channel. |
-| `driver/at` | AT-command modem channel over a serial device. |
-| `driver/mbim` | MBIM proxy modem channel. |
-| `driver/qcom` | Qualcomm QMI and QRTR modem channels. |
-| `http` | RSP JSON-over-HTTP client helpers. |
-| `http/rootci` | Embedded eUICC CI root certificate bundle. |
-| `bertlv` | BER-TLV read, write, selector, and primitive helpers. |
-
-## Requirements
-
-- Access to an eUICC through one of the supported channel drivers.
-- For CCID / PCSC usage, a working smart-card reader stack on the host.
-- For modem usage, access to the relevant modem device, slot, and permissions
-  for AT, MBIM, QMI, or QRTR transport.
-
-## Installation
+You need Go 1.26.3 or later and access to an eUICC. This example uses a PC/SC reader
+and prints the card's EID and installed profiles. Add the dependencies to your Go module.
 
 ```sh
-go get github.com/damonto/euicc-go
+go get github.com/damonto/euicc-go/lpa github.com/damonto/euicc-go/driver/ccid
 ```
 
-## Minimal Usage
-
-This example opens the first available CCID reader, creates an LPA client,
-prints the EID, and lists profiles.
+Save this as `main.go` and run `go run . "your PC/SC reader name"`. To discover reader
+names programmatically, call `ccid.New().ListReaders()`.
 
 ```go
 package main
 
 import (
+	"errors"
 	"fmt"
+	"log"
+	"os"
 
 	"github.com/damonto/euicc-go/driver/ccid"
 	"github.com/damonto/euicc-go/lpa"
 )
 
 func main() {
-	ch := ccid.New()
-	readers, err := ch.ListReaders()
-	if err != nil {
-		panic(err)
+	if len(os.Args) != 2 {
+		log.Fatal("pass the PC/SC reader name as the only argument")
 	}
-	if len(readers) == 0 {
-		panic("no CCID readers found")
+	if err := listProfiles(os.Args[1]); err != nil {
+		log.Fatal(err)
 	}
-	if err := ch.SetReader(readers[0]); err != nil {
-		panic(err)
-	}
+}
 
-	client, err := lpa.New(&lpa.Options{Channel: ch})
+func listProfiles(reader string) (err error) {
+	client, err := lpa.New(&lpa.Options{Channel: ccid.NewWithReader(reader)})
 	if err != nil {
-		panic(err)
+		return err
 	}
-	defer client.Close()
+	defer func() { err = errors.Join(err, client.Close()) }()
 
 	eid, err := client.EID()
 	if err != nil {
-		panic(err)
+		return err
 	}
 	fmt.Printf("EID: %X\n", eid)
 
 	profiles, err := client.ListProfile(nil, nil)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	for _, profile := range profiles {
-		fmt.Printf("Profile: %s, ICCID: %s\n", profile.ProfileName, profile.ICCID)
+	for _, p := range profiles {
+		fmt.Printf("%s  %s  %s\n", p.ICCID, p.ProfileState, p.ProfileName)
 	}
+	return nil
 }
 ```
 
-The repository also contains a runnable example in `examples/main.go`.
+The repository example uses QMI on `/dev/cdc-wdm0`, slot 1. Set the channel and
+device-specific values in [examples/main.go](examples/main.go). From `examples/`,
+`go run .` reads the EID and lists operational profiles. Run `go run . -h` for the
+download, discovery, profile management, and notification commands.
 
-```sh
-cd examples
-go run .
-```
+## Connect a reader or modem
 
-By default, the example reads the EID and lists profiles. Use `-operation` to
-select `download`, `list-notifications`, `enable-profile`, `disable-profile`,
-`send-notification`, or `discovery`. For `send-notification`, pass the
-notification sequence number with `-sequence` (default `0`). Run `go run . -h`
-to see the available flags. Configure the modem path, ICCID, activation code,
-and IMEI in `examples/main.go` for your device.
+Pass the channel that matches your hardware to `lpa.Options.Channel`. PC/SC needs a
+working reader stack. Modem drivers need access to the device and its UICC slot.
 
-## Choosing A Channel Driver
+| Transport | Channel constructor |
+| --- | --- |
+| CCID / PC/SC | `ccid.NewWithReader(readerName)` |
+| AT serial | `at.New("/dev/ttyUSB7")` |
+| MBIM proxy | `mbim.New(mbim.WithProxy("/dev/cdc-wdm0"), mbim.WithSlot(1))` |
+| Qualcomm QMI proxy | `qcom.NewQMI(qcom.WithProxy("/dev/cdc-wdm0"), qcom.WithSlot(1))` |
+| Qualcomm QRTR | `qcom.NewQRTR(qcom.WithSlot(1))` |
 
-All high-level LPA operations use a `driver.SmartCardChannel`. Select the
-driver that matches how the eUICC is exposed on your system.
+Drivers live under `github.com/damonto/euicc-go/driver/`. MBIM, QMI, and QRTR use
+one-based slot numbers and accept `WithTimeout` for modem operations. `lpa.New`
+connects the channel and opens the logical channel. Serialize operations on each
+card, including `Close`. The modem or terminal handles proactive commands and REFRESH.
 
-Smart-card channels and LPA clients are intentionally not safe for concurrent
-use. Serialize every operation on a channel or client, including `Close` and
-`Disconnect`.
+## Read the card and manage profiles
 
-Driver constructors only validate and store configuration. `Connect` performs
-the transport I/O; `lpa.New` calls it when creating the LPA client.
+| Task | LPA call |
+| --- | --- |
+| Read the RSP version and CI key identifiers in card preference order | `client.EUICCInfo1()` |
+| Read firmware, memory and card capabilities | `client.EUICCInfo2()` |
+| Read the eUICC challenge | `client.EUICCChallenge()` |
+| Read configured server addresses or set the default SM-DP+ | `client.EUICCConfiguredAddresses()`, `client.SetDefaultDPAddress(host)` |
+| List or filter installed profiles | `client.ListProfile(criterion, tags)` accepts `nil`, ICCID, ISD-P AID, or profile class |
+| Get one profile's details | `client.ProfileDetails(iccid)` requests all 14 SGP.22 v2.5 profile-list fields |
+| Enable, disable, or rename | `client.EnableProfile(id, refresh)`, `client.DisableProfile(id, refresh)`, `client.SetNickname(iccid, name)` |
 
-```go
-// CCID / PCSC reader.
-ch := ccid.NewWithReader("reader name")
+Use `sgp22.NewICCID` to parse a printed ICCID. `ProfileDetails` returns
+`sgp22.ErrICCIDNotFound` for an unmatched ICCID. Use `profile.HasField(sgp22.TagNickname)`
+to distinguish an omitted nickname from an explicitly empty one. To count installed
+profiles, count the entries returned by `ListProfile(nil, nil)`. SGP.22 sets the
+installed-application count in the card resource block to zero. To check whether
+the card reports capacity for an additional profile, read the card's `RSPAdditionalProfile` capability with
+`info.RSPCapabilities.Has(sgp22.RSPAdditionalProfile)`.
 
-// AT modem serial port.
-ch, err := at.New("/dev/ttyUSB7")
+Use `client.DeleteProfile(identifier)` to send ES10c.DeleteProfile with an ICCID or ISD-P AID. The application owns user interaction, disabling an active profile, and waiting for REFRESH.
+For a memory reset, select the intended operations explicitly. For example,
+`client.MemoryReset(sgp22.EuiccMemoryResetRequest{ResetDefaultSMDPAddress: true})`
+resets only the default address.
 
-// MBIM proxy device, slot numbering starts at 1.
-ch, err := mbim.New(
-	mbim.WithProxy("/dev/cdc-wdm0"),
-	mbim.WithSlot(1),
-	mbim.WithTimeout(30*time.Second),
-)
+## Download and discovery
 
-// Qualcomm QMI proxy device, slot numbering starts at 1.
-ch, err := qcom.NewQMI(
-	qcom.WithProxy("/dev/cdc-wdm0"),
-	qcom.WithSlot(1),
-	qcom.WithTimeout(30*time.Second),
-)
-
-// Qualcomm QRTR UIM service, slot numbering starts at 1.
-ch, err := qcom.NewQRTR(qcom.WithSlot(1))
-```
-
-Import the matching packages as needed:
-
-```go
-import (
-	"time"
-
-	"github.com/damonto/euicc-go/driver/at"
-	"github.com/damonto/euicc-go/driver/ccid"
-	"github.com/damonto/euicc-go/driver/mbim"
-	"github.com/damonto/euicc-go/driver/qcom"
-)
-```
-
-## LPA Client
-
-Create a client with `lpa.New`:
+Parse the manual or QR activation code with `lpa.ActivationCode.UnmarshalText`.
+Supply the device's eight-digit TAC or full IMEI separately in `DownloadOptions.Device`.
+The application can supply the operator code if the activation code or SM-DP+ requires it.
 
 ```go
-client, err := lpa.New(&lpa.Options{
-	Channel: ch,
-	// Optional. Defaults are shown by behavior:
-	// AID: GSMA ISD-R AID
-	// MSS: 254
-	// AdminProtocolVersion: "2.5.0"
-	// Timeout: 30 * time.Second
-	// Logger: slog.Default()
+var ac lpa.ActivationCode
+if err := ac.UnmarshalText([]byte(activationCode)); err != nil {
+	return nil, err
+}
+return client.DownloadProfile(ctx, &ac, &lpa.DownloadOptions{
+	Device:              lpa.DeviceInfo{TAC: tac},
+	GetConfirmationCode: readOperatorCode,
 })
-if err != nil {
-	return err
-}
-defer client.Close()
 ```
 
-The current `AdminProtocolVersion` validation accepts SGP.22 v2.x values. A
-leading `v` is normalized, so values like `v2.5.0` are accepted.
+- `Confirm(ctx, profile, strong)` is optional. Omit it or return `nil` to continue. Applications can inspect the profile and the RAT consent flag and return `lpa.ErrRejected` or `lpa.ErrPostponed` to cancel the protocol session. The application sets its own interaction deadlines.
+- `GetConfirmationCode(ctx)` supplies the operator credential only when required.
+- `OnProgress` reports download stages. Query the root SM-DS with `client.Discovery(ctx, rootURL, device, "")`. Pass a selected entry from the returned slice to `client.ProcessEvent(ctx, *entries[i], opts)`. An SM-DS returns further entries, and an SM-DP+ returns the installation result.
 
-## Common Operations
+### Installation results and notifications
 
-### eUICC Data
+A download can return **both a signed installation result and an error**.
+`result.Valid()` reports the card's decision when `result != nil`. If
+`errors.Is(err, lpa.ErrNotificationPending)`, call `client.SendNotifications()`
+to drain the pending queue. During installation the client sends the signed result and earlier notifications for that recipient. The client sends records in sequence order per recipient and
+removes each record after an HTTP 204 acknowledgement.
 
-```go
-eid, err := client.EID()
-info1, err := client.EUICCInfo1()
-info2, err := client.EUICCInfo2()
-challenge, err := client.EUICCChallenge()
-addresses, err := client.EUICCConfiguredAddresses()
-err = client.SetDefaultDPAddress("smdp.example.com")
-```
+Use `client.ListNotification()` for metadata or `client.RetrieveNotificationList(nil)`
+for signed queue entries. Call `entry.InstallationResult()` to inspect an entry.
 
-### Profile Management
+| Queue entry | Result | Error |
+| --- | --- | --- |
+| Ordinary profile management notification | `nil` | `nil` |
+| Successful installation | Signed result with `ISDPAID()` | `nil` |
+| Card-reported installation failure | Signed result | `*sgp22.LoadBoundProfilePackageError` |
+| Malformed installation result | `nil` | Decoding error |
 
-```go
-profiles, err := client.ListProfile(nil, nil)
+For an RSP server error, use `errors.As(err, &server)` with
+`var server *sgp22.ServerError`. Read `server.Status` and, when `server.Details != nil`,
+its subject code, reason code, subject identifier, and message.
 
-iccid, err := sgp22.NewICCID("8944476500001224158")
-if err != nil {
-	return err
-}
+## API and transport reference
 
-err = client.EnableProfile(iccid, true)
-err = client.DisableProfile(iccid, true)
-err = client.SetNickname(iccid, "travel")
-err = client.DeleteProfile(iccid)
-```
+- [lpa](lpa) provides the client and workflow options. Defaults include the GSMA
+  ISD-R AID, an MSS of 255, admin protocol version `2.5.0`, a 30-second HTTP
+  timeout, and `slog.Default()`. `AdminProtocolVersion` accepts a leading `v`.
+- [v2](v2) (Go package `sgp22`) provides protocol types, BPP segmentation,
+  `InvokeAPDU`, and `InvokeHTTP`. To decode an installation result directly, use
+  `LoadBoundProfilePackageResponse.UnmarshalBinary` for bytes or `UnmarshalBERTLV`
+  for a TLV, then call `Valid()`.
+- [driver](driver) defines the channel and transmitter interfaces.
+  [driver/iso7816](driver/iso7816) adapts raw APDU transports.
+  [bertlv](bertlv/README.md) provides standalone BER-TLV parsing and encoding.
+- [http](http) carries RSP JSON over HTTPS. The default transport uses TLS 1.2
+  with ECDHE-ECDSA and AES-128-GCM, production CI roots, and current issuer-signed
+  CRLs. For a test environment, set `lpa.Options.RootCAs` to the pool returned by
+  `rootci.TestRootCAs()`. Debug logs include APDU lengths, instructions, status words,
+  HTTP hosts, and status codes. See [http/rootci](http/rootci).
 
-`ListProfile` accepts these search criteria:
+### Migrating existing callers
 
-- `nil` for all profiles.
-- `sgp22.ICCID`.
-- `sgp22.ISDPAID`.
-- `sgp22.ProfileClass`.
+- **Card information.** `EUICCInfo1()` and `EUICCInfo2()` return typed fields such as
+  `SVN`. Info2 also exposes `Resources.FreeNonVolatileBytes`. Both carry the BF20 or
+  BF22 payload in `ResponseData`. For byte-exact forwarding, custom transmitters
+  can pass the received bytes to `sgp22.ResponseAPDUUnmarshaler`. A transmitter
+  that supplies a TLV tree gets the re-encoded bytes.
+- **Profile extensions.** `SMDPProprietaryData` exposes the SM-DP+ OID and encoded
+  fields. `ServiceSpecificData` contains vendor OID/value pairs in card order.
+  Download metadata also exposes `NonStoredServiceSpecificData`.
+- **Downloads.** Move device identity to `DownloadOptions.Device`. Use `Confirm` for application interaction and `GetConfirmationCode` for the operator credential.
+- **Deletion and reset.** Pass the identifier to `DeleteProfile` and the selected reset operations to `MemoryReset`.
+- **Discovery.** Replace `Discovery(address, imei)` with
+  `Discovery(ctx, address, device, eventID)`. Use an empty event ID for the root.
 
-Profile enable, disable, and delete accept either `sgp22.ICCID` or
-`sgp22.ISDPAID` as the identifier.
+## Development
 
-`MemoryReset` is also implemented. It deletes operational profiles, deletes
-field-loaded test profiles, and resets the default SM-DP+ address:
-
-```go
-err = client.MemoryReset()
-```
-
-Use destructive operations only when the target eUICC and profile state are
-known.
-
-### Download A Profile
-
-```go
-ac := &lpa.ActivationCode{
-	SMDP:       &url.URL{Scheme: "https", Host: "smdp.example.com"},
-	MatchingID: "matching-id",
-	IMEI:       "356938035643809",
-}
-
-result, err := client.DownloadProfile(ctx, ac, &lpa.DownloadOptions{
-	OnProgress: func(stage lpa.DownloadStage) {
-		fmt.Println(stage)
-	},
-	OnConfirm: func(metadata *sgp22.ProfileInfo) bool {
-		return true
-	},
-	OnEnterConfirmationCode: func() string {
-		return ""
-	},
-})
-if err != nil {
-	return err
-}
-if result != nil {
-	fmt.Println(result.ISDPAID(), result.Notification)
-}
-```
-
-`ActivationCode` supports text marshal and unmarshal for `LPA:1$...` activation
-codes. The download helper currently requires an IMEI in addition to the
-SM-DP+ address.
-
-### Notifications
-
-```go
-notifications, err := client.ListNotification()
-pending, err := client.RetrieveNotificationList(nil)
-pendingBySeq, err := client.RetrieveNotificationList(sgp22.SequenceNumber(1))
-pendingByEvent, err := client.RetrieveNotificationList(sgp22.NotificationEventInstall)
-
-if len(pending) > 0 {
-	err = client.HandleNotification(pending[0])
-	err = client.RemoveNotificationFromList(pending[0].Notification.SequenceNumber)
-}
-```
-
-`RetrieveNotificationList` accepts `nil`, `sgp22.SequenceNumber`, or
-`sgp22.NotificationEvent` as search criteria.
-
-### Discovery
-
-```go
-imei, err := sgp22.NewIMEI("356938035643809")
-if err != nil {
-	return err
-}
-
-entries, err := client.Discovery(&url.URL{
-	Scheme: "https",
-	Host:   "lpa.ds.gsma.com",
-}, imei)
-```
-
-Each returned `sgp22.EventEntry` contains the event ID and RSP server address.
-
-## Lower-Level Protocol Use
-
-Callers that need direct protocol access can use the lower-level helpers in
-`v2`:
-
-```go
-response, err := sgp22.InvokeAPDU(client.APDU, &sgp22.GetEuiccDataRequest{})
-remote, err := sgp22.InvokeHTTP(client.HTTP, smdpURL, request)
-```
-
-The `bertlv` package can be used independently for BER-TLV parsing and
-building.
-
-## Testing
-
-Run all unit tests:
+Run the library tests and compile the separate example module from the repository root.
 
 ```sh
 go test ./...
+(cd examples && go test ./...)
 ```
 
-Run the example module separately:
-
-```sh
-cd examples
-go test ./...
-```
-
-Most tests use fixtures and fake transports. Real profile operations require
-hardware, carrier / SM-DP+ access, and the correct host permissions.
-
-## References
-
-- [SGP.22 v2.5](https://aka.pw/sgp22/v2.5)
-- [Infineon LPA](https://github.com/CursedHardware/infineon-lpa-mirror/tree/4.0.3/messages/src/main/java/com/gsma/sgp/messages/rspdefinitions)
-- [asn1bean](https://github.com/beanit/asn1bean)
-
-## License
-
-MIT
+Protocol references include [GSMA SGP.22 v2.5](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/05/SGP.22-v2.5.docx),
+[Infineon LPA message definitions](https://github.com/CursedHardware/infineon-lpa-mirror/tree/4.0.3/messages/src/main/java/com/gsma/sgp/messages/rspdefinitions),
+and [asn1bean](https://github.com/beanit/asn1bean). Licensed under the [MIT License](LICENSE).

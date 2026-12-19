@@ -54,6 +54,7 @@ var (
 	TagProfileOwner                  = bertlv.ContextSpecific.Constructed(23)
 	TagSMDPProprietaryData           = bertlv.ContextSpecific.Constructed(24)
 	TagProfilePolicyRules            = bertlv.ContextSpecific.Primitive(25)
+	TagNonStoredServiceSpecificData  = bertlv.ContextSpecific.Constructed(35)
 	TagServiceSpecificData           = bertlv.ContextSpecific.Constructed(34)
 )
 

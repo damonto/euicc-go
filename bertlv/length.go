@@ -21,35 +21,26 @@ func marshalLength(n uint32) ([]byte, error) {
 }
 
 func readLength(r io.Reader) (uint32, error) {
-	var n int
-	var err error
+	var buf [3]byte
+	if n, err := io.ReadFull(r, buf[:1]); err != nil {
+		return 0, fmt.Errorf("read length: expected 1 bytes, got %d", n)
+	}
+	prefix := buf[0]
+	if prefix < 0x80 {
+		return uint32(prefix), nil
+	}
+	width := int(prefix & 0x7f)
+	if width == 0 || width > len(buf) {
+		return 0, errors.New("read length: unsupported length encoding")
+	}
+	if n, err := io.ReadFull(r, buf[:width]); err != nil {
+		return 0, fmt.Errorf("read length: expected %d bytes, got %d", width, n)
+	}
 	var value uint32
-	length := make([]byte, 1)
-	switch n, err = io.ReadAtLeast(r, length, 1); length[0] {
-	case 0x81:
-		n, err = io.ReadAtLeast(r, length, 1)
-		value = uint32(length[0])
-	case 0x82:
-		length = make([]byte, 2)
-		n, err = io.ReadAtLeast(r, length, 2)
-		value = uint32(length[0])<<8 | uint32(length[1])
-	case 0x83:
-		length = make([]byte, 3)
-		n, err = io.ReadAtLeast(r, length, 3)
-		value = uint32(length[0])<<16 | uint32(length[1])<<8 | uint32(length[2])
-	default:
-		if length[0] >= 0x80 {
-			err = errors.New("unsupported length encoding")
-		}
-		value = uint32(length[0])
+	for _, b := range buf[:width] {
+		value = value<<8 | uint32(b)
 	}
-	if len(length) != n {
-		err = fmt.Errorf("expected %d bytes, got %d", len(length), n)
-	}
-	if err != nil {
-		err = fmt.Errorf("read length: %w", err)
-	}
-	return value, err
+	return value, nil
 }
 
 func contentLength(tlv *TLV) int {

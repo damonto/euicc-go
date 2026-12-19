@@ -26,9 +26,12 @@ func (tlv *TLV) Len() int {
 	return n
 }
 
-func (tlv *TLV) WriteTo(w io.Writer) (int64, error) {
-	var n int64
-	w = &countWriter{Writer: w, Written: &n}
+// WriteHeaderTo writes the tag and definite length, leaving the contents to
+// the caller. This is useful when a protocol transports the header separately.
+func (tlv *TLV) WriteHeaderTo(w io.Writer) (int64, error) {
+	if tlv == nil || len(tlv.Tag) == 0 {
+		return 0, errors.New("tlv: missing tag")
+	}
 	length := contentLength(tlv)
 	switch {
 	case len(tlv.Value) > 0 && tlv.Tag.Constructed():
@@ -38,16 +41,30 @@ func (tlv *TLV) WriteTo(w io.Writer) (int64, error) {
 	case length > 0xffffff:
 		return 0, fmt.Errorf("tlv: length exceeds maximum (%d), got %d", 0xffffff, length)
 	}
-	if _, err := w.Write(tlv.Tag); err != nil {
-		return n, err
-	}
 	encodedLength, err := marshalLength(uint32(length))
+	if err != nil {
+		return 0, err
+	}
+	n, err := w.Write(tlv.Tag)
+	if err == nil && n != len(tlv.Tag) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return int64(n), err
+	}
+	m, err := w.Write(encodedLength)
+	if err == nil && m != len(encodedLength) {
+		err = io.ErrShortWrite
+	}
+	return int64(n + m), err
+}
+
+func (tlv *TLV) WriteTo(w io.Writer) (int64, error) {
+	n, err := tlv.WriteHeaderTo(w)
 	if err != nil {
 		return n, err
 	}
-	if _, err := w.Write(encodedLength); err != nil {
-		return n, err
-	}
+	w = &countWriter{Writer: w, Written: &n}
 	if tlv.Tag.Primitive() {
 		_, err := w.Write(tlv.Value)
 		return n, err

@@ -1,6 +1,9 @@
 package sgp22
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"net/url"
 
 	"github.com/damonto/euicc-go/bertlv"
@@ -10,9 +13,9 @@ import (
 // region Section 5.6.1, ES9+.HandleNotification
 
 type ES9InitiateAuthenticationRequest struct {
-	Challenge []byte      `json:"euiccChallenge"`
-	Info1     *bertlv.TLV `json:"euiccInfo1"`
-	Address   string      `json:"smdpAddress"`
+	Challenge []byte `json:"euiccChallenge"`
+	Info1     []byte `json:"euiccInfo1"`
+	Address   string `json:"smdpAddress"`
 }
 
 func (r *ES9InitiateAuthenticationRequest) URL(address *url.URL) *url.URL {
@@ -72,7 +75,7 @@ func (r *ES9BoundProfilePackageRequest) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 }
 
 func (r *ES9BoundProfilePackageRequest) Valid() error {
-	return nil
+	return cardChoiceError(r.Response, r.TransactionID, r.Response.First(bertlv.ContextSpecific.Constructed(1)).First(bertlv.ContextSpecific.Primitive(1)))
 }
 
 type ES9BoundProfilePackageResponse struct {
@@ -115,11 +118,11 @@ func (r *ES9AuthenticateClientRequest) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 }
 
 func (r *ES9AuthenticateClientRequest) Valid() error {
-	if r.Response == nil {
+	if r.Response == nil || len(r.Response.Children) != 1 {
 		return ErrUnexpectedTag
 	}
-	if r.Response.First(bertlv.ContextSpecific.Constructed(0)) != nil {
-		return nil
+	if ok := r.Response.First(bertlv.ContextSpecific.Constructed(0)); ok != nil {
+		return validateSignedChoice(ok, r.TransactionID)
 	}
 	errorTLV := r.Response.First(bertlv.ContextSpecific.Constructed(1))
 	if errorTLV == nil {
@@ -153,12 +156,13 @@ func (e *AuthenticateResponseError) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 }
 
 type ES9AuthenticateClientResponse struct {
-	Header          *Header     `json:"header"`
-	TransactionID   HexString   `json:"transactionId"`
-	ProfileMetadata *bertlv.TLV `json:"profileMetadata"`
-	Signed2         *bertlv.TLV `json:"smdpSigned2"`
-	Signature2      *bertlv.TLV `json:"smdpSignature2"`
-	Certificate     *bertlv.TLV `json:"smdpCertificate"`
+	EventEntries    []*EventEntry `json:"eventEntries,omitempty"`
+	Header          *Header       `json:"header"`
+	TransactionID   HexString     `json:"transactionId"`
+	ProfileMetadata *bertlv.TLV   `json:"profileMetadata"`
+	Signed2         *bertlv.TLV   `json:"smdpSigned2"`
+	Signature2      *bertlv.TLV   `json:"smdpSignature2"`
+	Certificate     *bertlv.TLV   `json:"smdpCertificate"`
 }
 
 func (r *ES9AuthenticateClientResponse) FunctionExecutionStatus() *ExecutionStatus {
@@ -234,7 +238,7 @@ func (r *ES9CancelSessionRequest) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 }
 
 func (r *ES9CancelSessionRequest) Valid() error {
-	return nil
+	return cardChoiceError(r.Response, r.TransactionID, r.Response.First(bertlv.ContextSpecific.Primitive(1)))
 }
 
 type ES9CancelSessionResponse struct {
@@ -246,3 +250,49 @@ func (r *ES9CancelSessionResponse) FunctionExecutionStatus() *ExecutionStatus {
 }
 
 // endregion
+
+// CardOperationError retains the operation tag and the eUICC result code.
+type CardOperationError struct {
+	TransactionID HexString
+	Operation     bertlv.Tag
+	Code          int
+}
+
+func (e *CardOperationError) Error() string {
+	return fmt.Sprintf("eUICC operation %X returned code %d", []byte(e.Operation), e.Code)
+}
+
+func cardChoiceError(response *bertlv.TLV, idExpected []byte, failure *bertlv.TLV) error {
+	if response == nil || len(response.Children) != 1 {
+		return ErrUnexpectedTag
+	}
+	if ok := response.First(bertlv.ContextSpecific.Constructed(0)); ok != nil {
+		return validateSignedChoice(ok, idExpected)
+	}
+	var code int
+	if err := failure.UnmarshalValue(primitive.UnmarshalInt(&code)); err != nil {
+		return errors.Join(ErrUnexpectedTag, err)
+	}
+	var id HexString
+	if f := response.First(bertlv.ContextSpecific.Constructed(1)); f != nil {
+		field := f.First(bertlv.ContextSpecific.Primitive(0))
+		if field == nil || len(field.Value) == 0 || len(field.Value) > 16 {
+			return ErrUnexpectedTag
+		}
+		id = field.Value
+	}
+	return &CardOperationError{TransactionID: id, Operation: response.Tag, Code: code}
+}
+
+func (*ES9HandleNotificationResponse) NotificationResponse() {}
+
+// The signed response carries the transaction ID inside the first SEQUENCE.
+func validateSignedChoice(ok *bertlv.TLV, expected []byte) error {
+	signed := ok.First(bertlv.Universal.Constructed(16))
+	id := signed.First(bertlv.ContextSpecific.Primitive(0))
+	sig := ok.First(bertlv.Application.Primitive(55))
+	if id == nil || len(expected) == 0 || !bytes.Equal(id.Value, expected) || sig == nil || len(sig.Value) != 64 {
+		return ErrUnexpectedTag
+	}
+	return nil
+}

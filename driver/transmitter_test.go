@@ -88,7 +88,7 @@ func TestNewTransmitterValidatesBeforeConnecting(t *testing.T) {
 		t.Fatal("NewTransmitter() error = nil for nil channel")
 	}
 
-	for _, MSS := range []int{-1, 0, 255} {
+	for _, MSS := range []int{-1, 0, 256} {
 		channel := &fakeSmartCardChannel{logicalChannel: 1}
 		if _, err := NewTransmitter(discardLogger(), channel, nil, MSS); err == nil {
 			t.Fatalf("NewTransmitter() error = nil for MSS %d", MSS)
@@ -173,8 +173,8 @@ func TestTransmitterSplitsStoreDataAPDUByMSS(t *testing.T) {
 	}
 
 	want := [][]byte{
-		{0x81, 0xE2, 0x11, 0x00, 0x03, 0x01, 0x02, 0x03},
-		{0x81, 0xE2, 0x91, 0x01, 0x02, 0x04, 0x05},
+		{0x81, 0xE2, 0x11, 0x00, 0x03, 0x01, 0x02, 0x03, 0x00},
+		{0x81, 0xE2, 0x91, 0x01, 0x02, 0x04, 0x05, 0x00},
 	}
 	if len(channel.requests) != len(want) {
 		t.Fatalf("Transmit() request count = %d, want %d", len(channel.requests), len(want))
@@ -200,8 +200,8 @@ func TestTransmitterMarksFinalBlockWhenCommandIsExactMultipleOfMSS(t *testing.T)
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
 	want := [][]byte{
-		{0x81, 0xE2, 0x11, 0x00, 0x03, 0x01, 0x02, 0x03},
-		{0x81, 0xE2, 0x91, 0x01, 0x03, 0x04, 0x05, 0x06},
+		{0x81, 0xE2, 0x11, 0x00, 0x03, 0x01, 0x02, 0x03, 0x00},
+		{0x81, 0xE2, 0x91, 0x01, 0x03, 0x04, 0x05, 0x06, 0x00},
 	}
 	if len(channel.requests) != len(want) {
 		t.Fatalf("Transmit() request count = %d, want %d", len(channel.requests), len(want))
@@ -229,7 +229,7 @@ func TestTransmitterRejectsMoreThan256StoreDataBlocks(t *testing.T) {
 	}
 }
 
-func TestTransmitterLogsRawAPDUBodiesAtDebugLevel(t *testing.T) {
+func TestTransmitterRedactsRawAPDUBodiesAtDebugLevel(t *testing.T) {
 	var logs bytes.Buffer
 	channel := &fakeSmartCardChannel{
 		logicalChannel: 1,
@@ -252,8 +252,8 @@ func TestTransmitterLogsRawAPDUBodiesAtDebugLevel(t *testing.T) {
 		"command=81C0000002",
 		"response=BEEF9000",
 	} {
-		if !strings.Contains(output, raw) {
-			t.Fatalf("debug logs do not contain %q: %s", raw, output)
+		if strings.Contains(output, raw) {
+			t.Fatalf("debug logs leaked %q: %s", raw, output)
 		}
 	}
 }
@@ -262,8 +262,8 @@ func TestTransmitterReadsCommandResponseWhenStatusHasMore(t *testing.T) {
 	channel := &fakeSmartCardChannel{
 		logicalChannel: 2,
 		responses: [][]byte{
-			{0x61, 0x02},
-			{0xDE, 0xAD, 0x90, 0x00},
+			{0xAA, 0x61, 0x02},
+			{0xDE, 0xAD, 0x91, 0x10},
 		},
 	}
 	tx, err := NewTransmitter(discardLogger(), channel, []byte{0xA0}, 254)
@@ -275,12 +275,12 @@ func TestTransmitterReadsCommandResponseWhenStatusHasMore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
-	if want := []byte{0xDE, 0xAD}; !bytes.Equal(got, want) {
+	if want := []byte{0xAA, 0xDE, 0xAD}; !bytes.Equal(got, want) {
 		t.Fatalf("TransmitRaw() = % X, want % X", got, want)
 	}
 
 	want := [][]byte{
-		{0x82, 0xE2, 0x91, 0x00, 0x02, 0x01, 0x02},
+		{0x82, 0xE2, 0x91, 0x00, 0x02, 0x01, 0x02, 0x00},
 		{0x82, 0xC0, 0x00, 0x00, 0x02},
 	}
 	if len(channel.requests) != len(want) {
@@ -311,7 +311,7 @@ func TestTransmitterReturnsErrorForUnexpectedStatus(t *testing.T) {
 	if !strings.Contains(err.Error(), "6A82") {
 		t.Fatalf("TransmitRaw() error = %q, want status 6A82", err.Error())
 	}
-	if output := logs.String(); !strings.Contains(output, "response=6A82") {
+	if output := logs.String(); !strings.Contains(output, "status=6A82") {
 		t.Fatalf("debug logs do not contain raw error response: %s", output)
 	}
 }

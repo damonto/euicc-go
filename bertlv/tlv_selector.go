@@ -11,6 +11,9 @@ func (tlv *TLV) At(index int) *TLV {
 }
 
 func (tlv *TLV) First(tag Tag) *TLV {
+	if tlv == nil {
+		return nil
+	}
 	for _, child := range tlv.Children {
 		if child != nil && child.Tag.Equal(tag) {
 			return child

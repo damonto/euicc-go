@@ -44,26 +44,26 @@ func (tlv *TLV) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (tlv *TLV) UnmarshalText(text []byte) error {
-	var t TLV
-	if _, err := t.ReadFrom(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(text))); err == nil {
-		*tlv = t
-		return nil
+	data, err := base64.StdEncoding.DecodeString(string(text))
+	if err != nil {
+		data, err = base64.RawStdEncoding.DecodeString(string(text))
+		if err != nil {
+			return err
+		}
 	}
-	if _, err := t.ReadFrom(base64.NewDecoder(base64.RawStdEncoding, bytes.NewReader(text))); err != nil {
-		return err
-	}
-	*tlv = t
-	return nil
+	return tlv.UnmarshalBinary(data)
 }
 
 func (tlv *TLV) UnmarshalBinary(data []byte) error {
 	reader := bytes.NewReader(data)
-	if _, err := tlv.ReadFrom(reader); err != nil {
+	var t TLV
+	if _, err := t.ReadFrom(reader); err != nil {
 		return err
 	}
 	if reader.Len() != 0 {
 		return fmt.Errorf("trailing data after TLV: %d bytes", reader.Len())
 	}
+	*tlv = t
 	return nil
 }
 

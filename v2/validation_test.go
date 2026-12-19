@@ -1,6 +1,9 @@
 package sgp22
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestLoadBoundProfilePackageRequestRejectsNilPackage(t *testing.T) {
 	if _, err := new(LoadBoundProfilePackageRequest).MarshalBERTLV(); err == nil {
@@ -19,8 +22,9 @@ func TestHTTPResponsesHandleMissingExecutionStatus(t *testing.T) {
 	for name, response := range responses {
 		t.Run(name, func(t *testing.T) {
 			status := response.FunctionExecutionStatus()
-			if status == nil || !status.Failed() || status.StatusCodeData == nil {
-				t.Errorf("FunctionExecutionStatus() = %#v, want failed status with details", status)
+			var server *ServerError
+			if err := status.Err(); err == nil || errors.As(err, &server) {
+				t.Errorf("FunctionExecutionStatus() = %#v, want a missing-status error", status)
 			}
 		})
 	}

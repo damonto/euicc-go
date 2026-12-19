@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+func TestDeviceIdentifiers(t *testing.T) {
+	id, err := NewIMEI("356938035643809")
+	if err != nil || !bytes.Equal(id, []byte{0x53, 0x96, 0x83, 0x30, 0x65, 0x34, 0x08, 0x9f}) || id.String() != "356938035643809" {
+		t.Fatalf("IMEI = %x, %v", []byte(id), err)
+	}
+	tac, err := NewTAC("35693803")
+	if err != nil || !bytes.Equal(tac, id[:4]) {
+		t.Fatalf("TAC = %x, %v", []byte(tac), err)
+	}
+}
+
 func TestICCID_String(t *testing.T) {
 	var iccid ICCID
 	var parsed ICCID
@@ -35,5 +46,17 @@ func TestICCID_String(t *testing.T) {
 	}
 	if !bytes.Equal(parsed, iccid) {
 		t.Errorf("NewICCID() = % X, want % X", parsed, iccid)
+	}
+}
+
+func TestFullLengthICCIDRoundTrip(t *testing.T) {
+	for _, digits := range []string{"89860110999001605701", "89860110f99001605701"} {
+		id, err := NewICCID(digits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := id.String(); got != digits {
+			t.Errorf("ICCID.String() = %q, want %q", got, digits)
+		}
 	}
 }

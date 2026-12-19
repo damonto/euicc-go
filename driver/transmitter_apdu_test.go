@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"bytes"
 	"encoding/hex"
 	"testing"
 
@@ -47,103 +48,103 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		{
 			name:    "EuiccConfiguredAddresses",
 			request: new(sgp22.EuiccConfiguredAddressesRequest),
-			apdu:    "81E2910003BF3C00",
+			apdu:    "81E2910003BF3C0000",
 		},
 		{
 			name:    "SetDefaultDPAddress",
 			request: &sgp22.SetDefaultDPAddressRequest{DefaultDPAddress: "example.com"},
-			apdu:    "81E2910010BF3F0D800B6578616D706C652E636F6D",
+			apdu:    "81E2910010BF3F0D800B6578616D706C652E636F6D00",
 		},
 		{
 			name:    "GetEuiccData",
 			request: new(sgp22.GetEuiccDataRequest),
-			apdu:    "81E2910006BF3E035C015A",
+			apdu:    "81E2910006BF3E035C015A00",
 		},
 		{
 			name:    "GetEuiccChallenge",
 			request: new(sgp22.GetEuiccChallengeRequest),
-			apdu:    "81E2910003BF2E00",
+			apdu:    "81E2910003BF2E0000",
 		},
 		{
 			name:    "GetEuiccInfo1",
 			request: &sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1},
-			apdu:    "81E2910003BF2000",
+			apdu:    "81E2910003BF200000",
 		},
 		{
 			name:    "GetEuiccInfo2",
 			request: &sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion2},
-			apdu:    "81E2910003BF2200",
+			apdu:    "81E2910003BF220000",
 		},
 		{
 			name:    "ListNotificationAll",
 			request: new(sgp22.ListNotificationRequest),
-			apdu:    "81E2910003BF2800",
+			apdu:    "81E2910003BF280000",
 		},
 		{
 			name: "ListNotificationInstall",
 			request: &sgp22.ListNotificationRequest{
 				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventInstall: true},
 			},
-			apdu: "81E2910007BF280481020480",
+			apdu: "81E2910007BF28048102078000",
 		},
 		{
 			name: "ListNotificationEnable",
 			request: &sgp22.ListNotificationRequest{
 				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventEnable: true},
 			},
-			apdu: "81E2910007BF280481020440",
+			apdu: "81E2910007BF28048102064000",
 		},
 		{
 			name: "ListNotificationDisable",
 			request: &sgp22.ListNotificationRequest{
 				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventDisable: true},
 			},
-			apdu: "81E2910007BF280481020420",
+			apdu: "81E2910007BF28048102052000",
 		},
 		{
 			name: "ListNotificationDelete",
 			request: &sgp22.ListNotificationRequest{
 				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventDelete: true},
 			},
-			apdu: "81E2910007BF280481020410",
+			apdu: "81E2910007BF28048102041000",
 		},
 		{
 			name:    "RetrieveNotificationsListAll",
 			request: new(sgp22.RetrieveNotificationsListRequest),
-			apdu:    "81E2910003BF2B00",
+			apdu:    "81E2910003BF2B0000",
 		},
 		{
 			name: "RetrieveNotificationsListInstall",
 			request: &sgp22.RetrieveNotificationsListRequest{
 				SearchCriteria: installCriteria,
 			},
-			apdu: "81E2910009BF2B06A00481020480",
+			apdu: "81E2910009BF2B06A0048102078000",
 		},
 		{
 			name: "RetrieveNotificationsListEnable",
 			request: &sgp22.RetrieveNotificationsListRequest{
 				SearchCriteria: enableCriteria,
 			},
-			apdu: "81E2910009BF2B06A00481020440",
+			apdu: "81E2910009BF2B06A0048102064000",
 		},
 		{
 			name: "RetrieveNotificationsListDisable",
 			request: &sgp22.RetrieveNotificationsListRequest{
 				SearchCriteria: disableCriteria,
 			},
-			apdu: "81E2910009BF2B06A00481020420",
+			apdu: "81E2910009BF2B06A0048102052000",
 		},
 		{
 			name: "RetrieveNotificationsListDelete",
 			request: &sgp22.RetrieveNotificationsListRequest{
 				SearchCriteria: deleteCriteria,
 			},
-			apdu: "81E2910009BF2B06A00481020410",
+			apdu: "81E2910009BF2B06A0048102041000",
 		},
 		{
 			name:    "ProfileInfoListAll",
 			request: new(sgp22.ProfileInfoListRequest),
-			apdu:    "81E2910003BF2D00",
+			apdu:    "81E2910003BF2D0000",
 		},
 		{
 			name: "EuiccMemoryReset",
@@ -152,7 +153,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				DeleteFieldLoadedTestProfiles: true,
 				ResetDefaultSMDPAddress:       false,
 			},
-			apdu: "81E2910007BF3404820205C0",
+			apdu: "81E2910007BF3404820206C000",
 		},
 		{
 			name: "SetNickname",
@@ -160,7 +161,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				ICCID:    iccid,
 				Nickname: []byte("euicc-go-test"),
 			},
-			apdu: "81E291001EBF291B5A0A00000000000000000000900D65756963632D676F2D74657374",
+			apdu: "81E291001EBF291B5A0A00000000000000000000900D65756963632D676F2D7465737400",
 		},
 		{
 			name: "EnableProfile",
@@ -169,7 +170,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 				Refresh:    false,
 			},
-			apdu: "81E2910014BF3111A00C5A0A00000000000000000000810100",
+			apdu: "81E2910014BF3111A00C5A0A0000000000000000000081010000",
 		},
 		{
 			name: "DisableProfile",
@@ -178,7 +179,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 				Refresh:    false,
 			},
-			apdu: "81E2910014BF3211A00C5A0A00000000000000000000810100",
+			apdu: "81E2910014BF3211A00C5A0A0000000000000000000081010000",
 		},
 		{
 			name: "DeleteProfile",
@@ -186,21 +187,21 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				Operation:  sgp22.DeleteProfile,
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 			},
-			apdu: "81E291000FBF330C5A0A00000000000000000000",
+			apdu: "81E291000FBF330C5A0A0000000000000000000000",
 		},
 		{
 			name: "RetrieveNotificationsListBySequence",
 			request: &sgp22.RetrieveNotificationsListRequest{
 				SearchCriteria: searchCriteria,
 			},
-			apdu: "81E291000BBF2B08A006800440000000",
+			apdu: "81E291000BBF2B08A00680044000000000",
 		},
 		{
 			name: "NotificationSent",
 			request: &sgp22.NotificationSentRequest{
 				SequenceNumber: seqNumber,
 			},
-			apdu: "81E2910009BF3006800440000000",
+			apdu: "81E2910009BF300680044000000000",
 		},
 	}
 
@@ -238,4 +239,26 @@ func lowerHex(s string) string {
 		panic(err)
 	}
 	return hex.EncodeToString(decoded)
+}
+
+func TestTransmitRetainsCardInfoResponseData(t *testing.T) {
+	// The outer length uses two octets. Encoding the parsed TLV again
+	// would shorten it and change the data sent to the SM-DP+.
+	want := []byte{0xbf, 0x20, 0x81, 9, 0x82, 3, 2, 5, 0, 0xa9, 0, 0xaa, 0}
+	channel := &fakeSmartCardChannel{
+		logicalChannel: 1,
+		responses:      [][]byte{append(bytes.Clone(want), 0x90, 0x00)},
+	}
+	tx, err := NewTransmitter(discardLogger(), channel, nil, 255)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Close()
+	var info sgp22.EUICCInfo1
+	if err := tx.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(info.ResponseData, want) || info.SVN.String() != "2.5.0" {
+		t.Fatalf("ResponseData %x, SVN %v", info.ResponseData, info.SVN)
+	}
 }

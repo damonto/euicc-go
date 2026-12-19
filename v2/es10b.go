@@ -12,16 +12,17 @@ import (
 // region Section 5.7.5, ES10b.PrepareDownload
 
 // PrepareDownloadRequest is used to prepare a download.
-// The confirmation code is required if the profile is not yet confirmed.
+// The activation code and the signed server flag can each require a confirmation code.
 //
 // See https://aka.pw/sgp22/v2.5#page=184 (Section 5.7.5, ES10b.PrepareDownload)
 type PrepareDownloadRequest struct {
-	TransactionID    []byte
-	ProfileMetadata  *bertlv.TLV
-	Signed2          *bertlv.TLV
-	Signature2       *bertlv.TLV
-	Certificate      *bertlv.TLV
-	ConfirmationCode []byte
+	TransactionID            []byte
+	ProfileMetadata          *bertlv.TLV
+	Signed2                  *bertlv.TLV
+	Signature2               *bertlv.TLV
+	Certificate              *bertlv.TLV
+	ConfirmationCode         []byte
+	ConfirmationCodeRequired bool
 }
 
 func (r *PrepareDownloadRequest) CardResponse() *ES9BoundProfilePackageRequest {
@@ -33,24 +34,12 @@ func (r *PrepareDownloadRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	if err != nil {
 		return nil, err
 	}
-	if hashedConfirmationCode != nil && len(r.ConfirmationCode) == 0 {
-		return nil, errors.New("confirmation code is required")
+	fields := []*bertlv.TLV{r.Signed2, r.Signature2}
+	if hashedConfirmationCode != nil {
+		fields = append(fields, bertlv.NewValue(bertlv.Universal.Primitive(4), hashedConfirmationCode))
 	}
-	request := bertlv.NewChildrenIter(bertlv.ContextSpecific.Constructed(33), func(yield func(*bertlv.TLV) bool) {
-		if !yield(r.Signed2) {
-			return
-		}
-		if !yield(r.Signature2) {
-			return
-		}
-		if hashedConfirmationCode != nil {
-			if !yield(bertlv.NewValue(bertlv.Universal.Primitive(4), hashedConfirmationCode)) {
-				return
-			}
-		}
-		yield(r.Certificate)
-	})
-	return request, nil
+	fields = append(fields, r.Certificate)
+	return bertlv.NewChildren(bertlv.ContextSpecific.Constructed(33), fields...), nil
 }
 
 func (r *PrepareDownloadRequest) HashedConfirmationCode() ([]byte, error) {
@@ -61,6 +50,9 @@ func (r *PrepareDownloadRequest) HashedConfirmationCode() ([]byte, error) {
 	if !required {
 		return nil, nil
 	}
+	if len(r.ConfirmationCode) == 0 {
+		return nil, errors.New("confirmation code is required")
+	}
 	confirmationCode := sha256.Sum256(r.ConfirmationCode)
 	input := make([]byte, 0, len(confirmationCode)+len(r.TransactionID))
 	input = append(input, confirmationCode[:]...)
@@ -69,13 +61,14 @@ func (r *PrepareDownloadRequest) HashedConfirmationCode() ([]byte, error) {
 	return hashed[:], nil
 }
 
+// NeedConfirmationCode combines the activation code requirement with the signed SM-DP+ flag.
 func (r *PrepareDownloadRequest) NeedConfirmationCode() (bool, error) {
 	field := r.Signed2.First(bertlv.Universal.Primitive(1))
 	var confirmationCodeRequired bool
 	if err := field.UnmarshalValue(primitive.UnmarshalBool(&confirmationCodeRequired)); err != nil {
 		return false, fmt.Errorf("decode confirmation code requirement: %w", err)
 	}
-	return confirmationCodeRequired, nil
+	return confirmationCodeRequired || r.ConfirmationCodeRequired, nil
 }
 
 // endregion
@@ -103,53 +96,99 @@ func (r *LoadBoundProfilePackageRequest) CardResponse() *LoadBoundProfilePackage
 }
 
 type LoadBoundProfilePackageResponse struct {
+	SMDPOID       string
 	TransactionID []byte
 	Notification  *NotificationMetadata
 	FinalResult   *bertlv.TLV
+	SignedResult  *bertlv.TLV
+
+	aid     ISDPAID
+	failure *LoadBoundProfilePackageError
 }
 
+func (r *LoadBoundProfilePackageResponse) UnmarshalBinary(data []byte) error {
+	var tlv bertlv.TLV
+	if err := tlv.UnmarshalBinary(data); err != nil {
+		return err
+	}
+	return r.UnmarshalBERTLV(&tlv)
+}
+
+// UnmarshalBERTLV decodes the signed result. Valid reports any installation
+// failure recorded by the card.
 func (r *LoadBoundProfilePackageResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
-	if !tlv.Tag.If(bertlv.ContextSpecific, bertlv.Constructed, 55) {
+	if tlv == nil || !tlv.Tag.Equal(bertlv.ContextSpecific.Constructed(55)) {
 		return ErrUnexpectedTag
 	}
-	tlv = tlv.First(bertlv.ContextSpecific.Constructed(39))
-	r.TransactionID = tlv.First(bertlv.ContextSpecific.Primitive(0)).Value
-	r.FinalResult = tlv.First(bertlv.ContextSpecific.Constructed(2))
-	r.Notification = new(NotificationMetadata)
-	return r.Notification.UnmarshalBERTLV(tlv.First(bertlv.ContextSpecific.Constructed(47)))
+	if sig := tlv.First(bertlv.Application.Primitive(55)); sig == nil || len(sig.Value) != 64 {
+		return ErrUnexpectedTag
+	}
+
+	data := tlv.First(bertlv.ContextSpecific.Constructed(39))
+	id := data.First(bertlv.ContextSpecific.Primitive(0))
+	if id == nil || len(id.Value) < 1 || len(id.Value) > 16 {
+		return ErrUnexpectedTag
+	}
+	oid, err := unmarshalOID(data.First(bertlv.Universal.Primitive(6)))
+	if err != nil {
+		return fmt.Errorf("installation result SM-DP+ OID: %w", err)
+	}
+	var notification NotificationMetadata
+	if err := notification.UnmarshalBERTLV(data.First(bertlv.ContextSpecific.Constructed(47))); err != nil {
+		return err
+	}
+
+	parsed := LoadBoundProfilePackageResponse{
+		SMDPOID:       oid,
+		TransactionID: id.Value,
+		Notification:  &notification,
+		FinalResult:   data.First(bertlv.ContextSpecific.Constructed(2)),
+		SignedResult:  tlv,
+	}
+	if err := parsed.unmarshalFinalResult(); err != nil {
+		return err
+	}
+	*r = parsed
+	return nil
 }
 
-func (r *LoadBoundProfilePackageResponse) ISDPAID() ISDPAID {
-	if r.FinalResult == nil {
-		return nil
+func (r *LoadBoundProfilePackageResponse) unmarshalFinalResult() error {
+	if r.FinalResult == nil || len(r.FinalResult.Children) != 1 || r.FinalResult.Children[0] == nil {
+		return ErrUnexpectedTag
 	}
-	if successResult := r.FinalResult.First(bertlv.ContextSpecific.Constructed(0)); successResult != nil {
-		if aid := successResult.First(bertlv.Application.Primitive(15)); aid != nil {
-			return aid.Value
+	choice := r.FinalResult.Children[0]
+	switch {
+	case choice.Tag.Equal(bertlv.ContextSpecific.Constructed(0)):
+		aid := choice.First(TagISDPAID)
+		if aid == nil || len(aid.Value) < 5 || len(aid.Value) > 16 {
+			return ErrUnexpectedTag
 		}
+		r.aid = aid.Value
+	case choice.Tag.Equal(bertlv.ContextSpecific.Constructed(1)):
+		var failure LoadBoundProfilePackageError
+		if err := choice.First(bertlv.ContextSpecific.Primitive(0)).UnmarshalValue(primitive.UnmarshalInt(&failure.BPPCommandID)); err != nil {
+			return err
+		}
+		if err := choice.First(bertlv.ContextSpecific.Primitive(1)).UnmarshalValue(primitive.UnmarshalInt(&failure.ErrorReason)); err != nil {
+			return err
+		}
+		r.failure = &failure
+	default:
+		return ErrUnexpectedTag
 	}
 	return nil
 }
 
+func (r *LoadBoundProfilePackageResponse) ISDPAID() ISDPAID { return r.aid }
+
 func (r *LoadBoundProfilePackageResponse) Valid() error {
-	result := r.FinalResult.First(bertlv.ContextSpecific.Constructed(1))
-	if result == nil {
-		return nil
+	if r.failure != nil {
+		return r.failure
 	}
-	var commandID BPPCommandID
-	if err := result.First(bertlv.ContextSpecific.Primitive(0)).
-		UnmarshalValue(primitive.UnmarshalInt(&commandID)); err != nil {
-		return err
+	if r.aid == nil {
+		return ErrUnexpectedTag
 	}
-	var reason BPPErrorReason
-	if err := result.First(bertlv.ContextSpecific.Primitive(1)).
-		UnmarshalValue(primitive.UnmarshalInt(&reason)); err != nil {
-		return err
-	}
-	return &LoadBoundProfilePackageError{
-		BPPCommandID: commandID,
-		ErrorReason:  reason,
-	}
+	return nil
 }
 
 // endregion
@@ -177,7 +216,11 @@ func (r *GetEuiccChallengeResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if !tlv.Tag.If(bertlv.ContextSpecific, bertlv.Constructed, 46) {
 		return ErrUnexpectedTag
 	}
-	r.Challenge = tlv.At(0).Value
+	field := tlv.First(bertlv.ContextSpecific.Primitive(0))
+	if field == nil || len(field.Value) != 16 {
+		return errors.New("challenge must be 16 bytes")
+	}
+	r.Challenge = field.Value
 	return nil
 }
 
@@ -228,7 +271,7 @@ func (r *GetEuiccInfoResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if !(tlv.Tag.ContextSpecific() && tlv.Tag.Constructed()) {
 		return ErrUnexpectedTag
 	}
-	if value := tlv.Tag.Value(); value == 32 || value == 34 {
+	if value := tlv.Tag.Value(); (r.Version == 1 && value == 32) || (r.Version == 2 && value == 34) {
 		r.Response = tlv
 		return nil
 	}
@@ -261,7 +304,7 @@ func (r *ListNotificationRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	}
 	filter, err := bertlv.MarshalValue(
 		bertlv.ContextSpecific.Primitive(1),
-		primitive.MarshalBitString([]bool{
+		primitive.MarshalNamedBits([]bool{
 			r.Filter[NotificationEventInstall],
 			r.Filter[NotificationEventEnable],
 			r.Filter[NotificationEventDisable],
@@ -288,6 +331,9 @@ func (r *ListNotificationResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 		return r.Valid()
 	}
 	tlv = tlv.First(bertlv.ContextSpecific.Constructed(0))
+	if tlv == nil {
+		return ErrUnexpectedTag
+	}
 	notifications := make([]*NotificationMetadata, 0, len(tlv.Children))
 	var notification *NotificationMetadata
 	for _, child := range tlv.Children {
@@ -324,11 +370,10 @@ func (r *RetrieveNotificationsListRequest) CardResponse() *RetrieveNotifications
 }
 
 func (r *RetrieveNotificationsListRequest) MarshalBERTLV() (*bertlv.TLV, error) {
-	request := bertlv.NewChildrenIter(bertlv.ContextSpecific.Constructed(43), func(yield func(*bertlv.TLV) bool) {
-		if r.SearchCriteria != nil {
-			yield(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), r.SearchCriteria))
-		}
-	})
+	request := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(43))
+	if r.SearchCriteria != nil {
+		request.Children = append(request.Children, bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), r.SearchCriteria))
+	}
 	return request, nil
 }
 
@@ -345,6 +390,9 @@ func (r *RetrieveNotificationsListResponse) UnmarshalBERTLV(tlv *bertlv.TLV) err
 		return r.Valid()
 	}
 	tlv = tlv.First(bertlv.ContextSpecific.Constructed(0))
+	if tlv == nil {
+		return ErrUnexpectedTag
+	}
 	var notifications []*PendingNotification
 	for _, child := range tlv.Children {
 		notification := new(PendingNotification)
@@ -430,6 +478,7 @@ type AuthenticateServerRequest struct {
 	Certificate   *bertlv.TLV
 	IMEI          IMEI
 	MatchingID    []byte
+	Capabilities  DeviceCapabilities
 }
 
 func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest {
@@ -437,29 +486,25 @@ func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest
 }
 
 func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
-	if len(r.IMEI) < 4 {
-		return nil, errors.New("IMEI is required")
-	}
 	if len(r.IMEI) != 4 && len(r.IMEI) != 8 {
 		return nil, errors.New("IMEI must be 4 or 8 bytes")
 	}
-	deviceInfo := bertlv.NewChildrenIter(bertlv.ContextSpecific.Constructed(1), func(yield func(*bertlv.TLV) bool) {
-		if !yield(bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), r.IMEI[:4])) {
-			return
-		}
-		if !yield(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1))) {
-			return
-		}
-		if len(r.IMEI) == 8 {
-			yield(bertlv.NewValue(bertlv.ContextSpecific.Primitive(2), r.IMEI))
-		}
-	})
-	ctxParams1 := bertlv.NewChildrenIter(bertlv.ContextSpecific.Constructed(0), func(yield func(*bertlv.TLV) bool) {
-		if !yield(bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), r.MatchingID)) {
-			return
-		}
-		yield(deviceInfo)
-	})
+	caps, err := r.Capabilities.MarshalBERTLV()
+	if err != nil {
+		return nil, err
+	}
+	deviceInfo := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1),
+		bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), r.IMEI[:4]),
+		caps,
+	)
+	if len(r.IMEI) == 8 {
+		deviceInfo.Children = append(deviceInfo.Children, bertlv.NewValue(bertlv.ContextSpecific.Primitive(2), r.IMEI))
+	}
+	ctxParams1 := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0))
+	if len(r.MatchingID) > 0 {
+		ctxParams1.Children = append(ctxParams1.Children, bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), r.MatchingID))
+	}
+	ctxParams1.Children = append(ctxParams1.Children, deviceInfo)
 	request := bertlv.NewChildren(
 		bertlv.ContextSpecific.Constructed(56),
 		r.Signed1,

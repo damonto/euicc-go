@@ -1,6 +1,7 @@
 package lpa
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,22 +21,23 @@ import (
 //
 // See https://aka.pw/sgp22/v2.5#page=199 (Section 5.7.15, ES10c.GetProfilesInfo)
 func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
-	var request sgp22.ProfileInfoListRequest
+	var criterion *bertlv.TLV
+	var err error
 	switch v := searchCriteria.(type) {
 	case nil:
-	case sgp22.ICCID:
-		request.SearchCriteria = bertlv.NewValue(bertlv.Application.Primitive(26), v)
-	case sgp22.ISDPAID:
-		request.SearchCriteria = bertlv.NewValue(bertlv.Application.Primitive(15), v)
 	case sgp22.ProfileClass:
-		var err error
-		request.SearchCriteria, err = bertlv.MarshalValue(bertlv.ContextSpecific.Primitive(21), v)
-		if err != nil {
-			return nil, fmt.Errorf("marshal profile search criteria: %w", err)
-		}
+		criterion, err = bertlv.MarshalValue(sgp22.TagProfileClass, v)
 	default:
-		return nil, errors.New("invalid profile search criteria")
+		criterion, err = profileIdentifierTLV(v)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("marshal profile search criterion: %w", err)
+	}
+	return c.listProfiles(criterion, tags)
+}
+
+func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
+	request := sgp22.ProfileInfoListRequest{SearchCriteria: criterion}
 	request.Tags = slices.Concat([]bertlv.Tag{
 		sgp22.TagICCID,
 		sgp22.TagISDPAID,
@@ -79,45 +81,79 @@ func (c *Client) DisableProfile(identifier any, refresh bool) error {
 	return c.setProfile(sgp22.DisableProfile, identifier, refresh)
 }
 
-// DeleteProfile deletes a profile.
-// The profile is identified by the ICCID or ISD-P AID.
-//
-// ProfileInfo Identifier:
-// - [sgp22.ICCID]: The ICCID of the profile.
-// - [sgp22.ISDPAID]: The ISD-P AID of the profile.
-//
-// See https://aka.pw/sgp22/v2.5#page=206 (Section 5.7.18, ES10c.DeleteProfile)
+// DeleteProfile sends ES10c.DeleteProfile for the specified ICCID or ISD-P AID.
 func (c *Client) DeleteProfile(identifier any) error {
 	return c.setProfile(sgp22.DeleteProfile, identifier, false)
 }
 
-func (c *Client) setProfile(operation sgp22.ProfileOperation, identifier any, refresh bool) error {
-	var request sgp22.ProfileOperationRequest
-	request.Operation = operation
-	switch v := identifier.(type) {
-	case sgp22.ICCID:
-		request.Identifier = bertlv.NewValue(bertlv.Application.Primitive(26), v)
-	case sgp22.ISDPAID:
-		request.Identifier = bertlv.NewValue(bertlv.Application.Primitive(15), v)
-	default:
-		return errors.New("invalid profile identifier")
+// ProfileDetails requests all SGP.22 v2.5 profile-list fields for one ICCID.
+func (c *Client) ProfileDetails(iccid sgp22.ICCID) (*sgp22.ProfileInfo, error) {
+	return c.selectedProfile(iccid, sgp22.TagNotificationConfigurationInfo, sgp22.TagProfilePolicyRules, sgp22.TagSMDPProprietaryData, sgp22.TagServiceSpecificData)
+}
+
+func (c *Client) selectedProfile(identifier any, tags ...bertlv.Tag) (*sgp22.ProfileInfo, error) {
+	criterion, err := profileIdentifierTLV(identifier)
+	if err != nil {
+		return nil, err
 	}
-	request.Refresh = refresh
-	_, err := sgp22.InvokeAPDU(c.APDU, &request)
+	profiles, err := c.listProfiles(criterion, tags)
+	if err != nil {
+		return nil, err
+	}
+	if len(profiles) == 0 {
+		return nil, sgp22.ErrICCIDNotFound
+	}
+	if len(profiles) != 1 || len(profiles[0].ICCID) != 10 {
+		return nil, errors.New("expected one identifiable profile")
+	}
+	p := profiles[0]
+	var actual []byte = p.ICCID
+	if criterion.Tag.Equal(sgp22.TagISDPAID) {
+		actual = p.ISDPAID
+	}
+	if len(actual) == 0 || !bytes.Equal(actual, criterion.Value) {
+		return nil, errors.New("profile identifier mismatch")
+	}
+	return p, nil
+}
+
+func profileIdentifierTLV(identifier any) (*bertlv.TLV, error) {
+	switch id := identifier.(type) {
+	case sgp22.ICCID:
+		if len(id) != 10 {
+			return nil, errors.New("expected a ten-byte ICCID")
+		}
+		return bertlv.NewValue(sgp22.TagICCID, id), nil
+	case sgp22.ISDPAID:
+		if len(id) == 0 || len(id) > 16 {
+			return nil, errors.New("ISD-P AID must contain 1 to 16 bytes")
+		}
+		return bertlv.NewValue(sgp22.TagISDPAID, id), nil
+	default:
+		return nil, errors.New("expected an ICCID or ISD-P AID")
+	}
+}
+
+func (c *Client) setProfile(operation sgp22.ProfileOperation, identifier any, refresh bool) error {
+	id, err := profileIdentifierTLV(identifier)
+	if err != nil {
+		return err
+	}
+	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22.ProfileOperationRequest{
+		Operation:  operation,
+		Identifier: id,
+		Refresh:    refresh,
+	})
 	return err
 }
 
-// MemoryReset resets the eUICC memory.
-// This operation deletes all operational profiles, field-loaded test profiles,
-// and resets the default SM-DP+ address.
-//
-// See https://aka.pw/sgp22/v2.5#page=207 (Section 5.7.19, ES10c.eUICCMemoryReset)
-func (c *Client) MemoryReset() error {
-	_, err := sgp22.InvokeAPDU(c.APDU, &sgp22.EuiccMemoryResetRequest{
-		DeleteOperationalProfiles:     true,
-		DeleteFieldLoadedTestProfiles: true,
-		ResetDefaultSMDPAddress:       true,
-	})
+// MemoryReset applies only the selected reset operations. The UI obtains consent
+// and enforces device test mode before requesting deletion of test profiles.
+func (c *Client) MemoryReset(options sgp22.EuiccMemoryResetRequest) error {
+	if !options.DeleteOperationalProfiles && !options.DeleteFieldLoadedTestProfiles && !options.ResetDefaultSMDPAddress {
+		return errors.New("select at least one reset operation")
+	}
+	_, err := sgp22.InvokeAPDU(c.APDU, &options)
 	return err
 }
 

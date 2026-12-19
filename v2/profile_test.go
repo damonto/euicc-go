@@ -18,7 +18,7 @@ func TestProfileInfoUnmarshalAllowsMissingOptionalFields(t *testing.T) {
 	if profile.ICCID != nil || profile.ISDPAID != nil || profile.Icon != nil || profile.ProfileOwner.PLMN != nil || profile.NotificationConfigurationInfo != nil {
 		t.Errorf("optional slice fields were populated: %#v", profile)
 	}
-	if profile.ProfileState != ProfileDisabled || profile.ProfileClass != ProfileClassProvisioning {
+	if profile.ProfileState != ProfileStateUnknown || profile.ProfileClass != ProfileClassUnknown {
 		t.Errorf("profile defaults = state:%v class:%v", profile.ProfileState, profile.ProfileClass)
 	}
 	if profile.ProfileNickname != "" || profile.ServiceProviderName != "" || profile.ProfileName != "" {
@@ -66,7 +66,7 @@ func TestProfileInfoUnmarshalAdditionalOptionalFields(t *testing.T) {
 		bertlv.Private.Constructed(3),
 		bertlv.NewValue(TagProfileIconType, []byte{0x01}),
 		bertlv.NewValue(TagProfilePolicyRules, []byte{0x05, 0x60}),
-		bertlv.NewChildren(TagSMDPProprietaryData),
+		bertlv.NewChildren(TagSMDPProprietaryData, bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{42, 3})),
 		bertlv.NewChildren(TagServiceSpecificData),
 	)
 	profile := new(ProfileInfo)
@@ -149,5 +149,59 @@ func TestNotificationConfigurationInfoUnmarshalMissingFieldDoesNotPanic(t *testi
 
 	if err := info.UnmarshalBERTLV(tlv); !errors.Is(err, ErrUnexpectedTag) {
 		t.Errorf("UnmarshalBERTLV() error = %v, want unexpected tag", err)
+	}
+}
+
+func TestVendorProfileMetadata(t *testing.T) {
+	value, children := bertlv.NewValue, bertlv.NewChildren
+	primitive, constructed := bertlv.ContextSpecific.Primitive, bertlv.ContextSpecific.Constructed
+	entry := func(oid byte, payload byte) *bertlv.TLV {
+		return children(bertlv.Universal.Constructed(16), value(primitive(0), []byte{42, oid}),
+			children(constructed(1), value(bertlv.Universal.Primitive(4), []byte{payload})))
+	}
+	meta := children(constructed(37), value(TagICCID, make([]byte, 10)), value(TagProfileName, nil), value(TagServiceProviderName, nil),
+		children(TagServiceSpecificData, entry(3, 0xaa), entry(4, 0xbb)), children(TagNonStoredServiceSpecificData, entry(5, 0xcc)))
+	var profile ProfileInfo
+	if err := profile.UnmarshalBERTLV(meta); err != nil {
+		t.Fatal(err)
+	}
+	want := []VendorExtension{{"1.2.3", []byte{4, 1, 0xaa}}, {"1.2.4", []byte{4, 1, 0xbb}}}
+	if !reflect.DeepEqual(profile.ServiceSpecificData, want) || !reflect.DeepEqual(profile.NonStoredServiceSpecificData, []VendorExtension{{"1.2.5", []byte{4, 1, 0xcc}}}) {
+		t.Fatalf("vendor metadata: %+v, %+v", profile.ServiceSpecificData, profile.NonStoredServiceSpecificData)
+	}
+
+	listed := children(bertlv.Private.Constructed(3), children(TagSMDPProprietaryData, value(primitive(0), []byte{42, 6}), value(primitive(1), []byte{0xfe})))
+	if err := profile.UnmarshalBERTLV(listed); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(profile.SMDPProprietaryData, &DPProprietaryData{OID: "1.2.6", AdditionalFields: [][]byte{{0x81, 1, 0xfe}}}) || profile.HasField(TagNonStoredServiceSpecificData) {
+		t.Fatalf("proprietary data: %+v", profile)
+	}
+}
+
+func TestProfileInfoReusedAcrossResponses(t *testing.T) {
+	unknown := bertlv.ContextSpecific.Primitive(100)
+	listed := bertlv.NewChildren(bertlv.Private.Constructed(3),
+		bertlv.NewValue(TagProfileName, []byte("first")),
+		bertlv.NewValue(TagProfileName, []byte("duplicate")),
+		bertlv.NewValue(unknown, nil),
+	)
+	var profile ProfileInfo
+	if err := profile.UnmarshalBERTLV(listed); err != nil {
+		t.Fatal(err)
+	}
+	if profile.ProfileName != "first" || !profile.HasField(unknown) {
+		t.Fatalf("unexpected fields: %+v", profile)
+	}
+
+	invalid := bertlv.NewChildren(bertlv.Private.Constructed(3),
+		bertlv.NewValue(TagProfileName, []byte("second")),
+		bertlv.NewValue(TagProfileState, nil),
+	)
+	if err := profile.UnmarshalBERTLV(invalid); err == nil {
+		t.Fatal("expected invalid state error")
+	}
+	if profile.ProfileName != "first" || !profile.HasField(unknown) || profile.HasField(TagProfileState) {
+		t.Fatal("failed parse replaced earlier fields")
 	}
 }

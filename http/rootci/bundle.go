@@ -4,7 +4,6 @@
 package rootci
 
 import (
-	"crypto/tls"
 	"crypto/x509"
 	_ "embed"
 	"errors"
@@ -16,38 +15,30 @@ var bundle []byte
 //go:embed bundle-tests.pem
 var bundleTests []byte
 
-var store, storeErr = newTrustedRootCAs(bundle, bundleTests)
+var productionRoots, productionErr = newTrustedRootCAs(bundle)
+var testRoots, testErr = newTrustedRootCAs(bundleTests)
 
-func newTrustedRootCAs(production, test []byte) (*x509.CertPool, error) {
-	store := x509.NewCertPool()
-	var errs []error
-	if !store.AppendCertsFromPEM(production) {
-		errs = append(errs, errors.New("parse production root CI bundle"))
+func newTrustedRootCAs(bundles ...[]byte) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	for _, data := range bundles {
+		if !pool.AppendCertsFromPEM(data) {
+			return nil, errors.New("invalid CI root bundle")
+		}
 	}
-	if !store.AppendCertsFromPEM(test) {
-		errs = append(errs, errors.New("parse test root CI bundle"))
-	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return store, nil
+	return pool, nil
 }
 
 func TrustedRootCAs() (*x509.CertPool, error) {
-	if storeErr != nil {
-		return nil, storeErr
+	if productionErr != nil {
+		return nil, productionErr
 	}
-	return store.Clone(), nil
+	return productionRoots.Clone(), nil
 }
 
-func TrustedTLSConfig() (*tls.Config, error) {
-	rootCAs, err := TrustedRootCAs()
-	if err != nil {
-		return nil, err
+// TestRootCAs returns the test-environment CI pool for explicit opt-in.
+func TestRootCAs() (*x509.CertPool, error) {
+	if testErr != nil {
+		return nil, testErr
 	}
-	return &tls.Config{RootCAs: rootCAs}, nil
-}
-
-func UntrustedTLSConfig() *tls.Config {
-	return &tls.Config{InsecureSkipVerify: true}
+	return testRoots.Clone(), nil
 }

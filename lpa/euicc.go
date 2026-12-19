@@ -1,9 +1,11 @@
 package lpa
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,11 +29,13 @@ type Client struct {
 // Options is the configuration for the LPA client.
 // It includes the channel for APDU communication, logger, AID, maximum APDU size (MSS), admin protocol version, and timeout.
 type Options struct {
+	// RootCAs overrides the production CI pool, for example with rootci.TestRootCAs().
+	RootCAs *x509.CertPool
 	// Channel is the channel for APDU communication. It is required for APDU communication.
 	Channel driver.SmartCardChannel
 	// AID is the application identifier for the GSMA ISD-R application. It defaults to GSMA ISD-R Application AID.
 	AID []byte
-	// MSS is the maximum APDU size. It defaults to 254.
+	// MSS is the maximum APDU size. It defaults to 255.
 	MSS int
 	// AdminProtocolVersion is the version of the admin protocol. It defaults to "2.5.0".
 	AdminProtocolVersion string
@@ -41,17 +45,19 @@ type Options struct {
 	Timeout time.Duration
 }
 
+var adminVersion = regexp.MustCompile("^2[.][0-9]+[.][0-9]+$")
+
 func (opts *Options) validateAdminProtocolVersion() error {
 	opts.AdminProtocolVersion = strings.TrimPrefix(opts.AdminProtocolVersion, "v")
 	// Currently only v2.x.x is supported
-	if !strings.HasPrefix(opts.AdminProtocolVersion, "2") {
+	if !adminVersion.MatchString(opts.AdminProtocolVersion) {
 		return fmt.Errorf("unsupported admin protocol version: %s", opts.AdminProtocolVersion)
 	}
 	return nil
 }
 
 func (opts *Options) validateMSS() error {
-	if opts.MSS < 0 || opts.MSS > 254 {
+	if opts.MSS < 0 || opts.MSS > 255 {
 		return fmt.Errorf("invalid maximum APDU size: %d", opts.MSS)
 	}
 	return nil
@@ -75,7 +81,7 @@ func (opts *Options) setDefaults() {
 		opts.AID = GSMAISDRApplicationAID
 	}
 	if opts.MSS == 0 {
-		opts.MSS = 254
+		opts.MSS = 255
 	}
 	if opts.AdminProtocolVersion == "" {
 		opts.AdminProtocolVersion = "2.5.0"
@@ -104,7 +110,7 @@ func New(opts *Options) (*Client, error) {
 	if err := opts.Normalize(); err != nil {
 		return nil, err
 	}
-	httpClient, err := driver.NewHTTPClient(opts.Logger, opts.Timeout)
+	httpClient, err := driver.NewHTTPClient(opts.Logger, opts.Timeout, opts.RootCAs)
 	if err != nil {
 		return nil, err
 	}
@@ -122,5 +128,6 @@ func New(opts *Options) (*Client, error) {
 // Close closes the LPA client and the underlying APDU transmitter.
 // You should call this method when you are done using the client to release resources.
 func (c *Client) Close() error {
+	c.HTTP.Client.CloseIdleConnections()
 	return c.transmitter.Close()
 }

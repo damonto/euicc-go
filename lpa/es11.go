@@ -1,30 +1,55 @@
 package lpa
 
 import (
+	"context"
+	"errors"
 	"net/url"
 
 	sgp22 "github.com/damonto/euicc-go/v2"
 )
 
-// Discovery discovers the downloadable profiles from SM-DS.
-//
-// See https://aka.pw/sgp22/v2.5#page=212 (Section 5.8.2, ES11.AuthenticateClient)
-func (c *Client) Discovery(address *url.URL, IMEI []byte) ([]*sgp22.EventEntry, error) {
-	response, err := c.InitiateAuthentication(address)
+// Discovery queries one SM-DS. Use an empty event ID for the root SM-DS.
+func (c Client) Discovery(ctx context.Context, address *url.URL, device DeviceInfo, eventID string) ([]*sgp22.EventEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.HTTP = c.HTTP.WithContext(ctx)
+	resp, err := c.contactEvent(address, device, eventID)
 	if err != nil {
 		return nil, err
 	}
-	cardRequest := response.CardRequest()
-	cardRequest.IMEI = IMEI
-	request, err := sgp22.InvokeAPDU(c.APDU, cardRequest)
+	if resp.EventEntries == nil {
+		return nil, errors.New("expected SM-DS events, received download metadata")
+	}
+	return resp.EventEntries, nil
+}
+
+func (c *Client) contactEvent(address *url.URL, device DeviceInfo, eventID string) (*sgp22.ES9AuthenticateClientResponse, error) {
+	req, err := c.authenticationRequest(address, "", eventID, device)
 	if err != nil {
 		return nil, err
 	}
-	clientResponse, err := sgp22.InvokeHTTP(c.HTTP, address, &sgp22.ES11AuthenticateClientRequest{
-		ES9AuthenticateClientRequest: request,
-	})
-	if err != nil {
-		return nil, err
+	return c.authenticate(address, req)
+}
+
+// ProcessEvent contacts one selected discovery event. An SM-DS returns further
+// entries for the caller to select. An SM-DP+ returns the installation outcome.
+func (c Client) ProcessEvent(ctx context.Context, event sgp22.EventEntry, opts *DownloadOptions) ([]*sgp22.EventEntry, *sgp22.LoadBoundProfilePackageResponse, error) {
+	if opts == nil || event.EventID == "" {
+		return nil, nil, errors.New("event ID and download options required")
 	}
-	return clientResponse.EventEntries, nil
+	if err := opts.progress(ctx, DownloadStageAuthenticateClient); err != nil {
+		return nil, nil, err
+	}
+	c.HTTP = c.HTTP.WithContext(ctx)
+	address := event.URL()
+	resp, err := c.contactEvent(address, opts.Device, event.EventID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.EventEntries != nil {
+		return resp.EventEntries, nil, nil
+	}
+	result, err := c.completeDownload(ctx, address, opts, resp, false)
+	return nil, result, err
 }

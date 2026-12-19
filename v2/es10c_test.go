@@ -103,7 +103,7 @@ func TestEuiccMemoryResetRequestUsesContextSpecificResetOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request.Bytes() error = %v", err)
 	}
-	if want := []byte{0xbf, 0x34, 0x04, 0x82, 0x02, 0x05, 0xc0}; !bytes.Equal(encoded, want) {
+	if want := []byte{0xbf, 0x34, 0x04, 0x82, 0x02, 0x06, 0xc0}; !bytes.Equal(encoded, want) {
 		t.Errorf("request.Bytes() = % X, want % X", encoded, want)
 	}
 }

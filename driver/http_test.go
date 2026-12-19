@@ -3,7 +3,6 @@ package driver
 import (
 	"bytes"
 	"crypto/x509"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -57,27 +56,15 @@ func (b *trackingBody) Close() error {
 	return nil
 }
 
-type failingBody struct {
-	err    error
-	closed bool
-}
-
-func (b *failingBody) Read([]byte) (int, error) { return 0, b.err }
-
-func (b *failingBody) Close() error {
-	b.closed = true
-	return nil
-}
-
 func debugLogger(output io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 func TestLoggingRoundTripperHandlesNilBodyWithoutMutatingRequest(t *testing.T) {
 	transport := new(fakeHTTPTransport)
-	roundTripper := NewLoggingRoundTripper(x509.NewCertPool(), discardLogger())
+	roundTripper := newLoggingRoundTripper(x509.NewCertPool(), discardLogger())
 	roundTripper.transport = transport
-	originalURL := &url.URL{Scheme: "https", Host: "exa mple.com", Path: "/notification"}
+	originalURL := &url.URL{Scheme: "https", Host: "example.com", Path: "/notification"}
 	request := &http.Request{Method: http.MethodGet, URL: originalURL}
 
 	response, err := roundTripper.RoundTrip(request)
@@ -87,7 +74,7 @@ func TestLoggingRoundTripperHandlesNilBodyWithoutMutatingRequest(t *testing.T) {
 	if err := response.Body.Close(); err != nil {
 		t.Fatalf("response.Body.Close() error = %v", err)
 	}
-	if request.URL.Host != "exa mple.com" {
+	if request.URL.Host != "example.com" {
 		t.Fatalf("RoundTrip() mutated original host to %q", request.URL.Host)
 	}
 	if transport.request.URL.Host != "example.com" {
@@ -98,14 +85,14 @@ func TestLoggingRoundTripperHandlesNilBodyWithoutMutatingRequest(t *testing.T) {
 	}
 }
 
-func TestLoggingRoundTripperLogsAndRestoresRawBodies(t *testing.T) {
+func TestLoggingRoundTripperStreamsAndRedactsBodies(t *testing.T) {
 	var logs bytes.Buffer
 	requestBody := &trackingBody{Reader: strings.NewReader("raw request")}
 	transport := &fakeHTTPTransport{response: &http.Response{
 		StatusCode: http.StatusOK,
 		Body:       io.NopCloser(strings.NewReader("raw response")),
 	}}
-	roundTripper := NewLoggingRoundTripper(x509.NewCertPool(), debugLogger(&logs))
+	roundTripper := newLoggingRoundTripper(x509.NewCertPool(), debugLogger(&logs))
 	roundTripper.transport = transport
 	request, err := http.NewRequest(http.MethodPost, "https://example.com", requestBody)
 	if err != nil {
@@ -132,49 +119,26 @@ func TestLoggingRoundTripperLogsAndRestoresRawBodies(t *testing.T) {
 	if got := string(responseBody); got != "raw response" {
 		t.Fatalf("response body = %q, want raw response", got)
 	}
-	if output := logs.String(); !strings.Contains(output, "raw request") || !strings.Contains(output, "raw response") {
-		t.Fatalf("debug logs do not contain raw bodies: %s", output)
+	if output := logs.String(); strings.Contains(output, "raw request") || strings.Contains(output, "raw response") || !strings.Contains(output, "status=200") {
+		t.Fatalf("unexpected debug logs: %s", output)
 	}
 }
 
-func TestLoggingRoundTripperClosesBodiesAfterReadError(t *testing.T) {
-	readErr := errors.New("read")
-	requestBody := &failingBody{err: readErr}
+func TestTransportRejectsCleartext(t *testing.T) {
 	transport := new(fakeHTTPTransport)
-	roundTripper := NewLoggingRoundTripper(x509.NewCertPool(), debugLogger(io.Discard))
-	roundTripper.transport = transport
-	request, err := http.NewRequest(http.MethodPost, "https://example.com", requestBody)
+	rt := &LoggingRoundTripper{transport: transport, logger: discardLogger()}
+	body := &trackingBody{Reader: strings.NewReader("request")}
+	req, err := http.NewRequest("POST", "http://example.com", body)
 	if err != nil {
-		t.Fatalf("NewRequest() error = %v", err)
+		t.Fatal(err)
 	}
-
-	if _, err := roundTripper.RoundTrip(request); !errors.Is(err, readErr) {
-		t.Fatalf("RoundTrip() error = %v, want request read error", err)
-	}
-	if !requestBody.closed {
-		t.Fatal("RoundTrip() did not close request body after read error")
-	}
-	if transport.called {
-		t.Fatal("RoundTrip() called transport after request body read error")
-	}
-
-	responseBody := &failingBody{err: readErr}
-	transport = &fakeHTTPTransport{response: &http.Response{StatusCode: http.StatusOK, Body: responseBody}}
-	roundTripper.transport = transport
-	request, err = http.NewRequest(http.MethodGet, "https://example.com", nil)
-	if err != nil {
-		t.Fatalf("NewRequest() error = %v", err)
-	}
-	if _, err := roundTripper.RoundTrip(request); !errors.Is(err, readErr) {
-		t.Fatalf("RoundTrip() error = %v, want response read error", err)
-	}
-	if !responseBody.closed {
-		t.Fatal("RoundTrip() did not close response body after read error")
+	if _, err := rt.RoundTrip(req); err == nil || transport.called || !body.closed {
+		t.Fatal("cleartext request was not rejected before transport")
 	}
 }
 
 func TestLoggingRoundTripperUsesDefaultTransportAndClosesIdleConnections(t *testing.T) {
-	roundTripper := NewLoggingRoundTripper(x509.NewCertPool(), discardLogger())
+	roundTripper := newLoggingRoundTripper(x509.NewCertPool(), discardLogger())
 	transport, ok := roundTripper.transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("transport type = %T, want *http.Transport", roundTripper.transport)

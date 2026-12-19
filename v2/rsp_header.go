@@ -12,26 +12,14 @@ type Header struct {
 }
 
 func (h Header) Error() error {
-	status := functionExecutionStatus(&h)
-	if status.ExecutedSuccess() {
-		return nil
-	}
-	if status.StatusCodeData == nil {
-		return errors.New("missing status code data")
-	}
-	return status.StatusCodeData
+	return h.ExecutionStatus.Err()
 }
 
 func functionExecutionStatus(header *Header) *ExecutionStatus {
-	if header != nil && header.ExecutionStatus != nil {
-		return header.ExecutionStatus
+	if header == nil {
+		return nil
 	}
-	return &ExecutionStatus{
-		Status: "Failed",
-		StatusCodeData: &StatusCodeData{
-			Message: "missing function execution status",
-		},
-	}
+	return header.ExecutionStatus
 }
 
 type ExecutionStatus struct {
@@ -55,10 +43,41 @@ func (s *ExecutionStatus) Expired() bool {
 	return s != nil && s.Status == "Expired"
 }
 
+// ServerError carries the RSP execution status and optional status details.
+type ServerError struct {
+	Status  string
+	Details *StatusCodeData
+}
+
+func (e *ServerError) Error() string {
+	if e.Details != nil {
+		return fmt.Sprintf("%s: %s", e.Status, e.Details.Error())
+	}
+	return fmt.Sprintf("RSP execution status: %s", e.Status)
+}
+
+func (e *ServerError) Unwrap() error {
+	if e.Details == nil {
+		return nil
+	}
+	return e.Details
+}
+
+func (s *ExecutionStatus) Err() error {
+	if s == nil || s.Status == "" {
+		return errors.New("missing function execution status")
+	}
+	if s.ExecutedSuccess() {
+		return nil
+	}
+	return &ServerError{Status: s.Status, Details: s.StatusCodeData}
+}
+
 type StatusCodeData struct {
-	SubjectCode string `json:"subjectCode,omitempty"`
-	ReasonCode  string `json:"reasonCode,omitempty"`
-	Message     string `json:"message,omitempty"`
+	SubjectIdentifier string `json:"subjectIdentifier,omitempty"`
+	SubjectCode       string `json:"subjectCode,omitempty"`
+	ReasonCode        string `json:"reasonCode,omitempty"`
+	Message           string `json:"message,omitempty"`
 }
 
 func (s StatusCodeData) Error() string {
