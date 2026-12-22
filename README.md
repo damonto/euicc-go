@@ -4,6 +4,12 @@
 Use the Local Profile Assistant (`lpa`) to read a card, download and manage profiles,
 discover pending downloads through SM-DS, and deliver notifications to an SM-DP+.
 
+## Terminal tool
+
+The [euicc application](cmd/euicc/README.md) provides a terminal UI and a scriptable CLI for Linux PC/SC readers and QMI modems.
+It has its own Go module. To install it from this checkout, run `(cd cmd/euicc && go install .)`.
+Run `euicc` for the TUI or `euicc --help` for CLI commands.
+
 ## Quick start
 
 You need Go 1.26.3 or later and access to an eUICC. This example uses a PC/SC reader
@@ -61,11 +67,6 @@ func listProfiles(reader string) (err error) {
 	return nil
 }
 ```
-
-The repository example uses QMI on `/dev/cdc-wdm0`, slot 1. Set the channel and
-device-specific values in [examples/main.go](examples/main.go). From `examples/`,
-`go run .` reads the EID and lists operational profiles. Run `go run . -h` for the
-download, discovery, profile management, and notification commands.
 
 ## Connect a reader or modem
 
@@ -188,12 +189,14 @@ its subject code, reason code, subject identifier, and message.
 
 ## Development
 
-Run the library tests and compile the separate example module from the repository root.
+Run the library and application tests from the repository root.
 
 ```sh
 go test ./...
-(cd examples && go test ./...)
+(cd cmd/euicc && go test ./...)
 ```
+
+To test edits to both modules together, run `go work init . ./cmd/euicc` in a fresh checkout before running these commands.
 
 Protocol references include [GSMA SGP.22 v2.5](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/05/SGP.22-v2.5.docx),
 [Infineon LPA message definitions](https://github.com/CursedHardware/infineon-lpa-mirror/tree/4.0.3/messages/src/main/java/com/gsma/sgp/messages/rspdefinitions),

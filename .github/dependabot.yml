@@ -8,5 +8,6 @@ updates:
   - package-ecosystem: "gomod" # See documentation for possible values
     directories:
       - "/"
+      - "/cmd/euicc"
     schedule:
       interval: "weekly"

@@ -1,0 +1,98 @@
+# euicc
+
+Manage an eSIM from an interactive terminal or a script. The application supports
+PC/SC readers and QMI modem control ports on Linux.
+
+## Install and run
+
+From this directory, run `go install .`. Once a version containing the application
+has been published, install it with `go install github.com/damonto/euicc-go/cmd/euicc@latest`.
+Start `euicc` without arguments for the TUI, or pass a subcommand to use the CLI.
+
+```sh
+euicc device list
+euicc --device "your reader name" card info
+euicc --driver qmi --device /dev/cdc-wdm0 --slot 1 profile list --json
+euicc --device "your reader name" profile show "$ICCID"
+euicc --device "your reader name" profile enable "$ICCID"
+euicc --help
+```
+
+Use a full ICCID for profile commands. Device selection accepts a PC/SC reader
+name or QMI port. Set both driver and device for a direct connection. A complete
+scan with a single matching candidate selects it automatically. QMI defaults to
+slot 1. Queries support JSON output. Diagnostics and prompts go to stderr.
+Exit codes are 0 for success, 1 for an operation failure, and 2 for usage or
+device selection errors.
+
+`card info` reports the configured SM-DP+ and SM-DS addresses, card versions,
+memory, capabilities, CI key identifiers and certification data the card supplies.
+`profile show ICCID` includes operator identifiers, policy rules, notification
+settings, icons and vendor extensions when present. Use `--json` on either
+command to consume these fields in a script. If one card query fails, `card info`
+still outputs the successful reads, includes `read_errors` in JSON, and exits
+with status 1.
+
+## Interactive management
+
+The device picker and `euicc device list` show the reader or modem name and each
+enabled profile's nickname, name, provider and ICCID. QMI entries include the
+physical slot number. A preview reads the active slots without switching slots.
+If a reader is empty or inaccessible, its entry shows the read error. Press
+`r` in the picker to read the devices again. For QMI devices the picker keeps active slots and
+inactive slots with a reported ICCID, excluding inactive slots marked absent.
+A single selectable slot opens directly. When several qualify, choose by their
+physical slot numbers. If the modem cannot report its slots, enter a slot
+number manually.
+
+The card header shows the full EID and the free nonvolatile storage in binary units starting at KiB.
+Move through the profiles with the arrow keys. The right pane loads details for
+the highlighted profile. Use Page Up/Page Down to read longer fields.
+Press Enter for full-screen details, or Space for available
+actions. Move through the actions with the arrow keys and press Enter to choose. The detail
+view offers enable or disable, rename, and deletion for a disabled profile.
+From the list, use `/` to filter, `i` for card information, `n` for the notification
+queue, `a` for an activation code, `s` for SM-DS discovery, and `d` to change devices.
+In card and profile details, scroll with ↑/↓ or Page Up/Page Down. Home and End
+jump to the first and last fields. Long identifiers wrap across terminal lines.
+After a write, the app reads the card again. If the card accepted the change but
+the refresh failed, press `r` to reconnect and verify the result.
+
+## Download and discovery
+
+Supply the device's 8-digit TAC or 15-digit IMEI with `--identity`.
+These examples assume a single available device. Add device options before
+the subcommand when multiple devices are present.
+
+```sh
+euicc --identity "$TAC" profile download --smdp "$HOST" --activation-code "$MATCHING_ID"
+euicc --identity "$TAC" profile download --activation-code "$LPA_CODE" --confirmation-code "$CONFIRMATION_CODE"
+euicc --identity "$TAC" discovery list --json
+euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID"
+euicc notification list --json
+euicc notification send
+```
+
+In the TUI, press `a` to open the download form. Use Tab to move between the
+SM-DP+ hostname, activation code (matching ID) and optional confirmation code.
+You can also paste a complete LPA code to fill the address and matching ID.
+Press Enter to continue to device identity. Review the profile name, provider,
+ICCID and any policy restrictions before pressing `y` to install. The progress
+bar follows authentication, preparation and installation. If the operator
+requires a missing code, the app prompts for it.
+
+For CLI downloads, pass the SM-DP+ hostname with `--smdp` and the operator's
+matching ID with `--activation-code`. Omit the matching ID for an order that
+requires only the hostname. A complete LPA activation code already includes the
+hostname and can be passed directly with `--activation-code`. Add
+`--confirmation-code` if your operator requires one.
+Review the profile name, provider and ICCID, then enter `y` to install or
+`n` to cancel. Pressing Enter also cancels.
+In scripts, `--yes` accepts ordinary installation consent. It can
+also confirm an explicitly requested deletion. An installation requiring trusted
+device consent is postponed. Discovery defaults to `lpa.ds.gsma.com`; selecting a
+discovery event may return more events or start installation.
+
+An installed profile may still have a pending delivery notification. Use
+`notification send` on the same card to retry the queue. The TUI offers the same
+action on the installation result page.

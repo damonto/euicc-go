@@ -1,0 +1,202 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/damonto/euicc-go/cmd/euicc/app"
+)
+
+type backendStub struct {
+	previews     map[app.Target][]app.ActiveProfile
+	devices      []app.Device
+	discoveryErr error
+	scans        int
+	previewCalls int
+	target       app.Target
+	card         *cardStub
+}
+
+func (b *backendStub) Discover(context.Context) ([]app.Device, error) {
+	b.scans++
+	return b.devices, b.discoveryErr
+}
+
+func (b *backendStub) PreviewProfiles(_ context.Context, t app.Target) ([]app.ActiveProfile, error) {
+	b.previewCalls++
+	return b.previews[t], nil
+}
+
+func (b *backendStub) Open(target app.Target) (app.Session, error) {
+	b.target = target
+	return b.card, nil
+}
+
+type cardStub struct {
+	app.Session
+	profiles     []app.Profile
+	id, nickname string
+	closes       int
+}
+
+func (c *cardStub) Profiles() ([]app.Profile, error) { return c.profiles, nil }
+func (c *cardStub) Rename(id, nickname string) error {
+	c.id, c.nickname = id, nickname
+	return nil
+}
+func (c *cardStub) Close() error {
+	c.closes++
+	return nil
+}
+
+func TestPartialDiscoveryKeepsResults(t *testing.T) {
+	b := &backendStub{devices: []app.Device{{Driver: "qmi", Device: "/dev/test"}}, discoveryErr: errors.New("reader service unavailable")}
+	var out, diag bytes.Buffer
+	if code := Run(t.Context(), []string{"device", "list", "--json"}, strings.NewReader(""), &out, &diag, b); code != 1 {
+		t.Fatalf("exit code %d", code)
+	}
+	var devices []app.Device
+	if err := json.Unmarshal(out.Bytes(), &devices); err != nil || len(devices) != 1 || devices[0] != b.devices[0] {
+		t.Fatalf("result %q", out.String())
+	}
+	if !strings.Contains(diag.String(), b.discoveryErr.Error()) {
+		t.Fatalf("diagnostic %q", diag.String())
+	}
+}
+
+func TestProfileQueries(t *testing.T) {
+	b := &backendStub{devices: []app.Device{{Driver: "ccid", Device: "reader"}}, card: &cardStub{}}
+	var out, diag bytes.Buffer
+	query := []string{"profile", "list", "--json"}
+	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 || out.String() != "[]\n" || diag.Len() != 0 {
+		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
+	}
+	out.Reset()
+	b.card.profiles = []app.Profile{{ICCID: "0123456789012345678", Name: "test"}}
+	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 || !strings.Contains(out.String(), "\"iccid\":\"0123456789012345678\"") {
+		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
+	}
+	if b.card.closes != 2 {
+		t.Fatalf("closed %d sessions", b.card.closes)
+	}
+}
+
+func TestDirectRename(t *testing.T) {
+	b := &backendStub{card: &cardStub{}}
+	var out, diag bytes.Buffer
+	const id = "0123456789012345678"
+	code := Run(t.Context(), []string{"--driver", "qmi", "--device", "/dev/test", "profile", "rename", id, "my profile"}, strings.NewReader(""), &out, &diag, b)
+	if code != 0 || b.scans != 0 || b.target.Slot != 1 || b.card.closes != 1 || b.card.id != id || b.card.nickname != "my profile" {
+		t.Fatalf("exit %d, backend %+v, card %+v: %s", code, b, b.card, diag.String())
+	}
+}
+
+func TestAmbiguousTarget(t *testing.T) {
+	b := &backendStub{devices: []app.Device{{Driver: "ccid", Device: "reader one"}, {Driver: "ccid", Device: "reader two"}}}
+	var out, diag bytes.Buffer
+	if code := Run(t.Context(), []string{"profile", "list", "--json"}, strings.NewReader(""), &out, &diag, b); code != 2 || out.Len() != 0 || !strings.Contains(diag.String(), "reader one") || !strings.Contains(diag.String(), "reader two") {
+		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
+	}
+	if b.previewCalls != 0 {
+		t.Fatalf("queried profiles on %d devices before selecting a target", b.previewCalls)
+	}
+}
+
+type cancelOnOpenBackend struct {
+	backendStub
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnOpenBackend) Open(target app.Target) (app.Session, error) {
+	b.cancel()
+	return b.backendStub.Open(target)
+}
+
+func TestCanceledOpenClosesCardWithoutMutation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b := &cancelOnOpenBackend{backendStub: backendStub{card: &cardStub{}}, cancel: cancel}
+	args := []string{"--driver", "ccid", "--device", "reader", "profile", "rename", "0123456789012345678", "Travel"}
+	var out, diag bytes.Buffer
+	code := Run(ctx, args, strings.NewReader(""), &out, &diag, b)
+	if code != 1 || b.card.closes != 1 || b.card.id != "" || !strings.Contains(diag.String(), context.Canceled.Error()) {
+		t.Fatalf("exit %d, card %+v, diagnostic %q", code, b.card, diag.String())
+	}
+}
+
+type profileDetailCard struct {
+	cardStub
+	profile app.Profile
+}
+
+func (c *profileDetailCard) Profile(string) (app.Profile, error) {
+	return c.profile, nil
+}
+
+func TestProfileDetailOutput(t *testing.T) {
+	const id = "8944476500001224158"
+	const name = "Travel\nData"
+	card := &profileDetailCard{profile: app.Profile{ICCID: id, Name: name}}
+	for _, asJSON := range []bool{false, true} {
+		var out bytes.Buffer
+		cmd := command{name: "profile show", iccid: id, json: asJSON}
+		if err := cmd.execute(t.Context(), card, strings.NewReader(""), &out, &out); err != nil {
+			t.Fatal(err)
+		}
+		if asJSON {
+			var profile app.Profile
+			if err := json.Unmarshal(out.Bytes(), &profile); err != nil || profile.ICCID != id || profile.Name != name {
+				t.Errorf("JSON detail: %s", out.String())
+			}
+		} else if !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "Travel Data") {
+			t.Errorf("text detail: %q", out.String())
+		}
+	}
+}
+
+type partialCardInfo struct{ cardStub }
+
+func (c *partialCardInfo) CardInfo() (app.CardInfo, error) {
+	return app.CardInfo{EID: "1234", ReadErrors: []string{"EUICCInfo2: unavailable"}}, errors.New("EUICCInfo2: unavailable")
+}
+
+func TestCardInfoWritesPartialJSONOnError(t *testing.T) {
+	var out, diag bytes.Buffer
+	err := (command{name: "card info", json: true}).execute(t.Context(), &partialCardInfo{}, strings.NewReader(""), &out, &diag)
+	if err == nil || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), `"eid":"1234"`) || !strings.Contains(out.String(), `"read_errors"`) {
+		t.Fatalf("partial JSON: %s, %v", out.String(), err)
+	}
+}
+
+func TestDeviceListShowsNameAndActiveProfile(t *testing.T) {
+	modem := app.Device{Driver: "qmi", Device: "/dev/cdc-wdm0", Name: "USB modem"}
+	id := "89012345678901234567"
+	b := &backendStub{devices: []app.Device{modem}, previews: map[app.Target][]app.ActiveProfile{
+		{Device: modem}: {{Slot: 2, Nickname: "My line", Name: "Travel", Provider: "Example", ICCID: id}},
+	}}
+	for _, asJSON := range []bool{false, true} {
+		args := []string{"device", "list"}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		var out, diag bytes.Buffer
+		if code := Run(t.Context(), args, strings.NewReader(""), &out, &diag, b); code != 0 {
+			t.Fatal(diag.String())
+		}
+		for _, want := range []string{modem.Name, modem.Device, "My line", "Travel", "Example", id} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("missing %s in %s", want, out.String())
+			}
+		}
+		if asJSON {
+			var entries []deviceEntry
+			if err := json.Unmarshal(out.Bytes(), &entries); err != nil || len(entries) != 1 || len(entries[0].ActiveProfiles) != 1 || entries[0].ActiveProfiles[0].Slot != 2 {
+				t.Fatalf("unexpected device list: %s", out.String())
+			}
+		}
+	}
+}
