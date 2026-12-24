@@ -31,13 +31,19 @@ func (m *model) section() string {
 		return "Actions"
 	}
 	if m.install != nil {
-		if m.install.server != "" || m.install.page == serverPage {
+		if m.install.transferICCID != "" || m.install.page == transferByICCIDPage {
+			return "Device change"
+		}
+		if m.install.rpm {
+			return "Remote profile management"
+		}
+		if m.install.discovery {
 			return "SM-DS discovery"
 		}
 		return "Install profile"
 	}
 	switch m.screen {
-	case devicesScreen, driverScreen, pathScreen, slotScreen:
+	case devicesScreen, driverScreen, pathScreen, slotScreen, portScreen:
 		return "Devices"
 	case cardInfoScreen:
 		return "Card information"
@@ -74,7 +80,7 @@ func (m *model) shortcuts() []string {
 		return []string{"Space Actions", "↑↓ Select", "Enter Open", "m Manual", "r Refresh", "q Quit"}
 	case driverScreen:
 		return []string{"1 PC/SC", "2 QMI", "Esc Back", "q Quit"}
-	case pathScreen, slotScreen, filterScreen, renameScreen:
+	case pathScreen, slotScreen, portScreen, filterScreen, renameScreen:
 		return []string{"Enter Apply", "Ctrl+U Clear", "Esc Cancel"}
 	case profilesScreen:
 		if m.stale {
@@ -179,7 +185,7 @@ func (m *model) View() tea.View {
 		body = m.actionsPane(width, room)
 	case m.install != nil:
 		body = m.installPane(width, room)
-	case m.screen <= slotScreen:
+	case m.screen <= portScreen:
 		body = m.devicePane(width, room)
 	case m.screen == cardInfoScreen || m.screen == notificationsScreen:
 		body = m.cardPane(width, room)
@@ -212,6 +218,8 @@ func (m *model) devicePane(w, h int) []string {
 			label = "QMI control port path"
 		}
 		return []string{m.paint("title", label), m.inputLine(m.input, w)}
+	case portScreen:
+		return []string{m.paint("title", "Select eSIM mode and port"), "SEP, A1 <target port>, A2, or B <command port>", m.inputLine(m.input, w)}
 	case slotScreen:
 		return m.slotPane(w)
 	}

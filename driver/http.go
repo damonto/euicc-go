@@ -16,15 +16,18 @@ type LoggingRoundTripper struct {
 	logger    *slog.Logger
 }
 
-func newLoggingRoundTripper(roots *x509.CertPool, logger *slog.Logger) *LoggingRoundTripper {
+func newLoggingRoundTripper(roots *x509.CertPool, logger *slog.Logger, esimPools ...*x509.CertPool) *LoggingRoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	revocations := newRevocationChecker()
+	if len(esimPools) > 0 {
+		revocations.esimRoots = esimPools[0]
+	}
 	transport.TLSClientConfig = &tls.Config{
 		RootCAs:          roots,
 		MinVersion:       tls.VersionTLS12,
-		MaxVersion:       tls.VersionTLS12,
+		MaxVersion:       tls.VersionTLS13,
 		CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
 		CurvePreferences: []tls.CurveID{tls.CurveP256},
 		VerifyConnection: revocations.verify,
@@ -56,16 +59,21 @@ func NewHTTPClient(logger *slog.Logger, timeout time.Duration, roots *x509.CertP
 	if logger == nil {
 		logger = slog.Default()
 	}
+	esimRoots := roots
 	if roots == nil {
 		var err error
-		roots, err = rootci.TrustedRootCAs()
+		esimRoots, err = rootci.TrustedRootCAs()
+		if err != nil {
+			return nil, err
+		}
+		roots, err = rootci.TLSRootCAs()
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &http.Client{
 		Timeout:       timeout,
-		Transport:     newLoggingRoundTripper(roots.Clone(), logger),
+		Transport:     newLoggingRoundTripper(roots.Clone(), logger, esimRoots.Clone()),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }

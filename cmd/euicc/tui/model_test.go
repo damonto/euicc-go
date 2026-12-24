@@ -35,16 +35,16 @@ func (c *testCard) Profile(id string) (app.Profile, error) {
 	}
 	return app.Profile{}, errors.New("missing profile")
 }
-func (c *testCard) Enable(id string) error {
+func (c *testCard) Switch(_ context.Context, id string, enable bool) (*byte, error) {
 	c.writes++
 	for i, p := range c.rows {
-		if p.ICCID == id {
+		if p.ICCID == id && enable {
 			c.rows[i].State = "enabled"
 		} else {
 			c.rows[i].State = "disabled"
 		}
 	}
-	return nil
+	return nil, nil
 }
 func (c *testCard) Rename(id, name string) error {
 	c.writes++

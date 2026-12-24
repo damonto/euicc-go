@@ -21,6 +21,7 @@ const (
 	driverScreen
 	pathScreen
 	slotScreen
+	portScreen
 	profilesScreen
 	filterScreen
 	detailScreen
@@ -36,16 +37,17 @@ type model struct {
 	conn     *connection
 	quitting bool
 
-	screen        screen
-	width, height int
-	cursor        int
-	input         string
-	notice        string
-	busy          string
-	commandID     uint64
-	action        string
-	actionsOpen   bool
-	actionCursor  int
+	screen          screen
+	width, height   int
+	cursor          int
+	input           string
+	notice          string
+	busy            string
+	commandID       uint64
+	action          string
+	actionsOpen     bool
+	actionCursor    int
+	deleteConfirmed bool
 
 	devices        []app.Device
 	target         app.Target
@@ -172,6 +174,7 @@ func (m *model) open(slot int) tea.Cmd {
 		return nil
 	}
 	m.stopPreviews()
+	t.MEP, t.Port = m.target.MEP, m.target.Port
 	m.target, m.screen, m.notice = t, profilesScreen, ""
 	return m.openCard(t)
 }
@@ -203,7 +206,7 @@ func (m *model) inputSlot() (int, bool) {
 }
 
 func (m *model) editing() bool {
-	return m.screen == filterScreen || m.screen == renameScreen || m.screen == pathScreen || m.screen == slotScreen
+	return m.screen == filterScreen || m.screen == renameScreen || m.screen == pathScreen || m.screen == slotScreen || m.screen == portScreen
 }
 
 func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
@@ -295,6 +298,10 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		case "esc", "n":
 			m.screen = detailScreen
 		case "y":
+			if m.action == "delete" && !m.deleteConfirmed {
+				m.deleteConfirmed = true
+				return nil
+			}
 			return m.write(m.action, "")
 		}
 	}
@@ -320,7 +327,7 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "esc":
 		switch m.screen {
-		case filterScreen:
+		case filterScreen, portScreen:
 			m.screen = profilesScreen
 		case renameScreen:
 			m.screen = detailScreen
@@ -341,6 +348,32 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 				return nil
 			}
 			return m.open(n)
+		case portScreen:
+			parts := strings.Fields(strings.ToLower(m.input))
+			if len(parts) == 0 || len(parts) > 2 {
+				m.notice = "Enter a mode and optional port."
+				return nil
+			}
+			mode := parts[0]
+			port := -1
+			if len(parts) == 2 {
+				n, err := strconv.Atoi(parts[1])
+				if err != nil || n < 0 {
+					m.notice = "Enter a nonnegative port number."
+					return nil
+				}
+				port = n
+			}
+			t, err := m.target.Device.Target(m.target.Slot)
+			if err == nil && (mode != "sep" || port != -1) {
+				t, err = t.WithPort(mode, port)
+			}
+			if err != nil {
+				m.notice = err.Error()
+				return nil
+			}
+			m.target = t
+			return m.open(t.Slot)
 		case pathScreen:
 			if m.input == "" {
 				m.notice = "Enter a device name or path."

@@ -116,7 +116,11 @@ func (m *model) profileBrowser(width, height int) []string {
 		} else if listWidth >= 22 {
 			state = m.stateLabel(p.State)
 		}
-		row := profileColumns(listWidth, marker, profileName(p), state, clean(p.Provider), shorten(p.ICCID), split)
+		name := profileName(p)
+		if p.Port != nil {
+			name = fmt.Sprintf("P%d · %s", *p.Port, name)
+		}
+		row := profileColumns(listWidth, marker, name, state, clean(p.Provider), shorten(p.ICCID), split)
 		if i == cursor {
 			row = m.paint("selected", fit(row, listWidth))
 		}
@@ -174,6 +178,9 @@ func (m *model) profileConfirmation(width int) []string {
 	switch m.action {
 	case "delete":
 		title, role = "Permanently delete this profile?", "danger"
+		if m.deleteConfirmed {
+			title = "Confirm permanent removal from this card?"
+		}
 	case "disable":
 		title, role = "Disable this profile?", "warn"
 	}

@@ -65,15 +65,17 @@ These examples assume a single available device. Add device options before
 the subcommand when multiple devices are present.
 
 ```sh
+euicc --identity "$TAC" profile download --default
 euicc --identity "$TAC" profile download --smdp "$HOST" --activation-code "$MATCHING_ID"
 euicc --identity "$TAC" profile download --activation-code "$LPA_CODE" --confirmation-code "$CONFIRMATION_CODE"
 euicc --identity "$TAC" discovery list --json
-euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID"
+euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID" "$SOURCE_OID" "$EVENT_TYPE"
+euicc --identity "$TAC" profile recover "$DELETED_ICCID"
 euicc notification list --json
 euicc notification send
 ```
 
-In the TUI, press `a` to open the download form. Use Tab to move between the
+In the TUI, press `g` to download using the default SM-DP+ configured on the card, or press `a` to open the download form. Use Tab to move between the
 SM-DP+ hostname, activation code (matching ID) and optional confirmation code.
 You can also paste a complete LPA code to fill the address and matching ID.
 Press Enter to continue to device identity. Review the profile name, provider,
@@ -88,11 +90,50 @@ hostname and can be passed directly with `--activation-code`. Add
 `--confirmation-code` if your operator requires one.
 Review the profile name, provider and ICCID, then enter `y` to install or
 `n` to cancel. Pressing Enter also cancels.
-In scripts, `--yes` accepts ordinary installation consent. It can
-also confirm an explicitly requested deletion. An installation requiring trusted
-device consent is postponed. Discovery defaults to `lpa.ds.gsma.com`; selecting a
+In scripts, `--yes` accepts ordinary installation and profile-switch consent. Strong installation consent requires a repeated confirmation in an interactive terminal. For deletion the CLI prompts for consent and the full ICCID. Discovery defaults to the root SM-DS on the selected card; selecting a
 discovery event may return more events or start installation.
 
 An installed profile may still have a pending delivery notification. Use
 `notification send` on the same card to retry the queue. The TUI offers the same
 action on the installation result page.
+
+Use `card set-default [--ci-key-id HEX] HOST` or `card clear-default` to update the configured address. The optional CI key identifier has 40 hexadecimal digits. The `card reset` command accepts explicit selections for operational profiles, field-loaded test profiles and the default address. Enter the selected card’s EID to confirm a reset. When the device is in Device Test Mode, pass the global option `--test-mode` before the subcommand to report this state in RSP authentication. Resetting field-loaded test profiles requires `euicc --test-mode card reset --test-profiles`.
+
+For Vesta interoperability tests, pass the test CI explicitly. This certificate is the TLS trust anchor for this invocation, including notification delivery. The card uses the credentials in Vesta's identity directory for RSP authentication. TLS hostname and revocation checks still apply. The device test-mode indication is configured separately with `--test-mode`.
+
+```sh
+euicc --test-ci "$lab/sysmocom-identity/ci.der" --identity 12345678 profile download \
+  --smdp smdpp.test.rsp.sysmocom.de --activation-code TS48V2-SAIP2-1-NOBERTLV-UNIQUE
+```
+
+## Ports, RPM and device change
+
+For a PC/SC card that supports multiple enabled profiles, select its MEP mode.
+In A1, select the profile's target port using `--port`. A2 lets the card assign
+the port. In B, `--port` selects the command port, which is also used for a local
+profile enable. In the TUI, press `p` from the profile list. An enabled profile's
+reported port appears in the list and profile details.
+
+```sh
+euicc --driver ccid --device "$READER" --mep a1 --port 1 profile enable "$ICCID"
+euicc --identity "$TAC" rpm run --default
+euicc --identity "$TAC" rpm run --activation-code "$LPA_CODE"
+euicc --identity "$SOURCE_TAC" profile transfer --target-eid "$DEST_EID" --target-tac "$DEST_TAC" "$ICCID"
+euicc --identity "$DEST_TAC" profile download --activation-code "$TRANSFER_CODE"
+```
+
+Use `euicc --identity "$TAC" profile update "$ICCID"` to poll the address stored by the profile. In the TUI, press `u` on the profile detail page. The terminal follows signed RPM discovery events in order. Each contacted server receives the selected ICCID under the profile’s CI restriction.
+
+RPM displays the command list before sending the package to the card. Use
+`u` from the TUI profile list for an RPM activation code. Processing a signed
+SM-DS event can also open an RPM confirmation.
+
+For device change, supply the destination EID and TAC when the profile requires
+them. The CLI accepts multiple source ICCIDs and reports the activation code
+for each successful transfer on stdout. For the TUI, select the source profile
+and press `t`. If notification delivery fails after deletion, repeat the transfer command with the original ICCID or press `t` from the profile list. The tool resumes delivery using its private handoff record. Enter the returned code on the destination device. The old
+device stores recovery records in `$XDG_STATE_HOME/euicc/recovery` (default
+`~/.local/state/euicc/recovery`). Use `profile recover` or the TUI's `v` action
+on the original card if the operator permits recovery after a failed migration.
+
+If the source eUICC deletes the profile during online transfer and the terminal loses the verification response before saving it, the terminal retains a record of the interrupted transfer. Contact the managing SM-DP+ to resolve that case.

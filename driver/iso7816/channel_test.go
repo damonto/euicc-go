@@ -223,3 +223,41 @@ func TestChannelAPDUStatusHandling(t *testing.T) {
 		t.Fatalf("CloseLogicalChannel() error = %v, want invalid channel", err)
 	}
 }
+
+func TestMEPRefreshClosesAndReopensCommandPort(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		fake := &fakeTransmitter{responses: [][]byte{
+			{1, 0x90, 0}, {0x90, 0}, // OPEN and SELECT
+			{7, 0x91, 11}, // eUICC response before same-port REFRESH
+			{0xd0, 9, 0x81, 3, 1, 1, 9, 0x82, 2, 0x81, 0x82, 0x90, 0},
+			{0x90, 0}, {0x90, 0}, {0x90, 0}, // TERMINAL RESPONSE and reinitialization
+		}}
+		c := NewChannel(fake, WithMEP(MEPB, 1, 1))
+		id, err := c.OpenLogicalChannel([]byte{0xa0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := c.Transmit([]byte{0x81, 0xe2, 0, 0}); err != nil || !bytes.Equal(resp, []byte{7, 0x90, 0}) {
+			t.Fatalf("switch result %x, %v", resp, err)
+		}
+		if reuse {
+			fake.responses = append(fake.responses, []byte{4, 0x90, 0}, []byte{0x90, 0}, []byte{0x90, 0}, []byte{0x90, 0})
+			if _, err := c.Transmit([]byte{0x8d, 0xe2, 0, 0}); err == nil {
+				t.Fatal("transmitted a protected APDU after REFRESH")
+			}
+			cmd := []byte{0x81, 0xe2, 0, 0}
+			if _, err := c.Transmit(cmd); err != nil {
+				t.Fatal(err)
+			}
+			if fake.requests[len(fake.requests)-1][0] != 0xc0 || cmd[0] != 0x81 {
+				t.Fatal("failed logical channel remap")
+			}
+		}
+		if err := c.CloseLogicalChannel(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Disconnect(); err != nil || !fake.closed || len(fake.responses) != 0 {
+			t.Fatalf("disconnect %v; remaining replies %v", err, fake.responses)
+		}
+	}
+}

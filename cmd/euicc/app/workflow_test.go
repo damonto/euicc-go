@@ -9,7 +9,8 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type deletionCard struct {
@@ -21,14 +22,14 @@ type deletionCard struct {
 
 func (c *deletionCard) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) error {
 	switch req := req.(type) {
-	case *sgp22.ProfileInfoListRequest:
+	case *sgp22v3.ProfileInfoListRequest:
 		fields := []*bertlv.TLV{bertlv.NewValue(sgp22.TagICCID, c.id)}
 		if c.state != nil {
 			fields = append(fields, bertlv.NewValue(sgp22.TagProfileState, c.state))
 		}
-		p := bertlv.NewChildren(new(sgp22.ProfileInfo).Tag(), fields...)
+		p := bertlv.NewChildren(new(sgp22v3.ProfileInfo).Tag(), fields...)
 		return res.UnmarshalBERTLV(bertlv.NewChildren(req.Tag(), bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), p)))
-	case *sgp22.ProfileOperationRequest:
+	case *sgp22v3.ProfileOperationRequest:
 		if req.Operation != sgp22.DeleteProfile || !bytes.Equal(req.Identifier.Value, c.id) {
 			return errors.New("unexpected write to card")
 		}
@@ -65,14 +66,14 @@ func TestDeleteRequiresCurrentDisabledState(t *testing.T) {
 
 func TestTerminalConsent(t *testing.T) {
 	calls := 0
-	opts, err := terminalOptions(&lpa.DownloadOptions{Confirm: func(context.Context, *sgp22.ProfileInfo, bool) error { calls++; return lpa.ErrRejected }})
+	opts, err := (&cardSession{}).terminalOptions(&lpa.DownloadOptions{Confirm: func(context.Context, *sgp22v3.ProfileInfo, bool) error { calls++; return lpa.ErrRejected }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := opts.Confirm(t.Context(), nil, true); !errors.Is(err, lpa.ErrPostponed) || calls != 0 {
+	if err := opts.Confirm(t.Context(), nil, true); !errors.Is(err, lpa.ErrRejected) || calls != 1 {
 		t.Fatalf("strong consent: %v (%d callbacks)", err, calls)
 	}
-	if err := opts.Confirm(t.Context(), nil, false); !errors.Is(err, lpa.ErrRejected) || calls != 1 {
+	if err := opts.Confirm(t.Context(), nil, false); !errors.Is(err, lpa.ErrRejected) || calls != 2 {
 		t.Fatalf("ordinary consent: %v (%d callbacks)", err, calls)
 	}
 }

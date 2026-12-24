@@ -6,17 +6,35 @@ import (
 	"errors"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-func (session downloadSession) prepareRequest(ctx context.Context, opts *DownloadOptions, prepare *sgp22.PrepareDownloadRequest) error {
+func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOptions, prepare *sgp22v3.PrepareDownloadRequest) error {
 	signedID := prepare.Signed2.First(bertlv.ContextSpecific.Primitive(0))
 	if signedID == nil || !bytes.Equal(signedID.Value, session.id) {
 		return session.cancel(sgp22.CancelSessionReasonUndefined, errors.New("signed download transaction ID mismatch"))
 	}
-	var info sgp22.ProfileInfo
+	enterprise := prepare.ProfileMetadata.First(bertlv.ContextSpecific.Constructed(29))
+	if enterprise != nil && !session.cardCaps.Has(sgp22v3.RSPEnterpriseProfiles) {
+		return session.cancel(sgp22v3.CancelSessionReasonEnterpriseProfilesNotSupported, errors.New("card does not support enterprise profiles"))
+	}
+	if enterprise.First(bertlv.ContextSpecific.Constructed(2)) != nil {
+		return session.cancel(sgp22v3.CancelSessionReasonEnterpriseRulesNotAllowed, errors.New("enterprise rules require an enterprise-capable device"))
+	}
+	if prepare.ProfileMetadata.First(bertlv.ContextSpecific.Constructed(28)) != nil {
+		return session.cancel(sgp22v3.CancelSessionReasonLPRNotSupported, errors.New("profile requires LPA proxy"))
+	}
+	var info sgp22v3.ProfileInfo
 	if err := info.UnmarshalBERTLV(prepare.ProfileMetadata.Clone()); err != nil {
 		return session.cancel(metadataReason(err), err)
+	}
+	if info.ProfileName == "" || info.ServiceProviderName == "" {
+		reason := sgp22.CancelSessionReasonUndefined
+		if session.cardCaps.Has(sgp22v3.RSPCancelForEmptyNames) && session.serverCaps.Has(sgp22v3.ServerCancelForEmptyNames) {
+			reason = sgp22v3.CancelSessionReasonEmptyProfileOrSPName
+		}
+		return session.cancel(reason, errors.New("empty profile or service provider name"))
 	}
 	strong, err := session.client.checkPolicy(&info)
 	if errors.Is(err, sgp22.ErrPolicyNotAllowed) {
@@ -32,14 +50,15 @@ func (session downloadSession) prepareRequest(ctx context.Context, opts *Downloa
 	if err := ctx.Err(); err != nil {
 		return session.cancel(downloadCancelReason(err), err)
 	}
-	if opts.Confirm != nil {
-		err := opts.Confirm(ctx, &info, strong)
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		if err != nil {
-			return session.cancel(downloadCancelReason(err), err)
-		}
+	if opts.Confirm == nil {
+		return session.cancel(sgp22.CancelSessionReasonPostponed, errors.New("download confirmation required"))
+	}
+	err = opts.Confirm(ctx, &info, strong)
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return session.cancel(downloadCancelReason(err), err)
 	}
 	if !needCode {
 		return nil
@@ -47,7 +66,7 @@ func (session downloadSession) prepareRequest(ctx context.Context, opts *Downloa
 	return session.collectCode(ctx, opts, prepare)
 }
 
-func (session downloadSession) collectCode(ctx context.Context, opts *DownloadOptions, prepare *sgp22.PrepareDownloadRequest) error {
+func (session rspSession) collectCode(ctx context.Context, opts *DownloadOptions, prepare *sgp22v3.PrepareDownloadRequest) error {
 	if opts.GetConfirmationCode == nil {
 		return session.cancel(sgp22.CancelSessionReasonPostponed, errors.New("confirmation code required"))
 	}
@@ -65,7 +84,7 @@ func (session downloadSession) collectCode(ctx context.Context, opts *DownloadOp
 	return nil
 }
 
-func (c *Client) checkPolicy(info *sgp22.ProfileInfo) (bool, error) {
+func (c *Client) checkPolicy(info *sgp22v3.ProfileInfo) (bool, error) {
 	p := info.ProfilePolicyRules
 	if !p.DisablingNotAllowed && !p.DeletionNotAllowed {
 		return false, nil

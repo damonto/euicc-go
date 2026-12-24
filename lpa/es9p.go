@@ -5,41 +5,99 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // InitiateAuthentication initiates the authentication process.
 //
-// See https://aka.pw/sgp22/v2.5#page=170 (Section 5.6.1, ES9p.InitiateAuthentication)
-func (c *Client) InitiateAuthentication(address *url.URL) (*sgp22.ES9InitiateAuthenticationResponse, error) {
-	return c.initiateAuthentication(address, "")
+// See SGP.22 v3.1 §5.6.1, ES9p.InitiateAuthentication.
+func (c *Client) InitiateAuthentication(address *url.URL) (*sgp22v3.ES9InitiateAuthenticationResponse, error) {
+	return c.initiateAuthentication(address, "", "")
 }
 
-func (c *Client) initiateAuthentication(address *url.URL, oid string) (*sgp22.ES9InitiateAuthenticationResponse, error) {
+func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator string) (*sgp22v3.ES9InitiateAuthenticationResponse, error) {
 	if err := validateServer(address); err != nil {
 		return nil, err
 	}
 	c.HTTP.Client.CloseIdleConnections()
-	var err error
-	request := sgp22.ES9InitiateAuthenticationRequest{Address: address.Host}
-	if request.Challenge, err = c.EUICCChallenge(); err != nil {
-		return nil, err
-	}
+	request := sgp22v3.ES9InitiateAuthenticationRequest{Address: address.Host}
 	info, err := c.EUICCInfo1()
 	if err != nil {
 		return nil, err
 	}
 	request.Info1 = info.ResponseData
+	request.LPARSPCapability = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4}) // CRL stapling, certificate chains and signed SM-DS responses
+	capabilities := info.RSPCapabilities
+	// Pre-v3 cards report their RSP capabilities only in EUICCInfo2.
+	legacyCard := capabilities == nil
+	if legacyCard {
+		if info.LowestSVN.Major != 2 || info.HighestSVN != nil || info.SigningKeyIDsV3 != nil {
+			return nil, errors.New("inconsistent eUICC version and capabilities")
+		}
+		info2, err := c.EUICCInfo2()
+		if err != nil {
+			return nil, err
+		}
+		if info2.LowestSVN != info.LowestSVN || info2.RSPCapabilities.Has(sgp22v3.RSPCapabilitiesInInfo1) {
+			return nil, errors.New("inconsistent EUICCInfo1 and EUICCInfo2")
+		}
+		capabilities = info2.RSPCapabilities
+	}
+	var prefix []byte
+	if ciIndicator != "" {
+		prefix, err = parseIndicator(ciIndicator)
+		if err != nil {
+			return nil, err
+		}
+		var restricted bertlv.TLV
+		if err := restricted.UnmarshalBinary(info.ResponseData); err != nil {
+			return nil, err
+		}
+		keys := restricted.First(bertlv.ContextSpecific.Constructed(9))
+		keys.Children = slices.DeleteFunc(keys.Children, func(k *bertlv.TLV) bool { return !bytes.HasPrefix(k.Value, prefix) })
+		if len(keys.Children) == 0 {
+			return nil, errors.New("no verification CI matches the supplied indicator")
+		}
+		request.Info1, err = restricted.Bytes()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if request.Challenge, err = c.EUICCChallenge(); err != nil {
+		return nil, err
+	}
 	r, err := sgp22.InvokeHTTP(c.HTTP, address, &request)
 	if err != nil {
 		return nil, err
 	}
+	r.LegacyCard = legacyCard
+	r.CardCapabilities = capabilities
 	if err := checkIdentity(r.CardRequest(), address.Host, oid); err != nil {
 		return nil, err
+	}
+	keys := info.SigningKeyIDs
+	selected := r.UsedIssuer
+	if v3 := r.Signed1.Select(bertlv.ContextSpecific.Constructed(5), bertlv.ContextSpecific.Primitive(2)); v3 != nil {
+		keys, selected = info.SigningKeyIDsV3, v3
+	}
+	if selected == nil || !slices.ContainsFunc(keys, func(key []byte) bool { return bytes.Equal(key, selected.Value) }) {
+		return nil, errors.New("server selected an unadvertised signing CI")
+	}
+	r.LPARSPCapability = request.LPARSPCapability
+	if len(prefix) > 0 {
+		key, err := serverAuthorityKeyID(r.CardRequest())
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.HasPrefix(key, prefix) || !slices.ContainsFunc(info.VerificationKeyIDs, func(k []byte) bool { return bytes.Equal(k, key) }) {
+			return nil, errors.New("server certificate chain does not match allowed CI")
+		}
 	}
 	challenge := r.Signed1.First(bertlv.ContextSpecific.Primitive(1))
 	if !bytes.Equal(challenge.Value, request.Challenge) {
@@ -50,8 +108,8 @@ func (c *Client) initiateAuthentication(address *url.URL, oid string) (*sgp22.ES
 
 // HandleNotification handles the pending notification.
 //
-// See https://aka.pw/sgp22/v2.5#page=177 (Section 5.6.4, ES9p.HandleNotification)
-func (c *Client) HandleNotification(pendingNotification *sgp22.PendingNotification) error {
+// See SGP.22 v3.1 §5.6.4, ES9p.HandleNotification.
+func (c *Client) HandleNotification(pendingNotification *sgp22v3.PendingNotification) error {
 	if pendingNotification == nil || pendingNotification.Notification == nil || pendingNotification.PendingNotification == nil || !validFQDN(pendingNotification.Notification.Address) {
 		return errors.New("invalid pending notification")
 	}
@@ -71,7 +129,7 @@ func (c *Client) SendNotifications() error {
 	return c.deliverNotifications(nil)
 }
 
-func (c *Client) deliverNotifications(result *sgp22.PendingNotification) error {
+func (c *Client) deliverNotifications(result *sgp22v3.PendingNotification) error {
 	items, err := c.RetrieveNotificationList(nil)
 	if err != nil {
 		return err

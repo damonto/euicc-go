@@ -41,11 +41,11 @@ func TestVerifyRevocation(t *testing.T) {
 	other, otherKey := testIssuer(t)
 	now := time.Now()
 	for _, test := range []struct {
-		name                     string
-		revoked                  int64
-		expired, wrongSigner, ok bool
+		name                             string
+		revoked                          int64
+		expired, wrongSigner, public, ok bool
 	}{
-		{name: "current full list", ok: true}, {name: "revoked leaf", revoked: 2}, {name: "revoked CI", revoked: 1}, {name: "stale list", expired: true}, {name: "different signing key", wrongSigner: true},
+		{name: "current full list", ok: true}, {name: "public CA with current CRL", public: true, ok: true}, {name: "revoked public CA leaf", public: true, revoked: 2}, {name: "revoked leaf", revoked: 2}, {name: "revoked CI", revoked: 1}, {name: "stale list", expired: true}, {name: "different signing key", wrongSigner: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			list := &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now.Add(-2 * time.Hour), NextUpdate: now.Add(time.Hour)}
@@ -66,6 +66,11 @@ func TestVerifyRevocation(t *testing.T) {
 			leaf := &x509.Certificate{SerialNumber: big.NewInt(2), AuthorityKeyId: issuer.SubjectKeyId, SubjectKeyId: []byte{2}, CRLDistributionPoints: []string{"http://ci.example/crl"},
 				Extensions: []pkix.Extension{{Id: []int{2, 5, 29, 15}, Critical: true}, {Id: []int{2, 5, 29, 37}, Critical: true}}}
 			checker := newRevocationChecker()
+			if test.public {
+				checker.esimRoots = x509.NewCertPool()
+				leaf.Extensions = nil
+				leaf.SubjectKeyId = nil
+			}
 			transport := &fakeHTTPTransport{response: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(base64.StdEncoding.EncodeToString(der)))}}
 			checker.client.Transport = transport
 			err = checker.verifyChain([]*x509.Certificate{leaf, issuer})

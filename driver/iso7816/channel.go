@@ -3,6 +3,7 @@
 package iso7816
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,10 +38,13 @@ func WithTimeout(timeout time.Duration) Option {
 // Channel manages ISO 7816 logical channels over a Transmitter.
 // Channel is not safe for concurrent use.
 type Channel struct {
-	tx      Transmitter
-	timeout time.Duration
-	channel byte
-	closed  bool
+	ports     *portConfiguration
+	tx        Transmitter
+	timeout   time.Duration
+	channel   byte
+	presented byte   // logical channel number returned to the caller
+	aid       []byte // selected application to restore after a same-port REFRESH
+	closed    bool
 }
 
 // NewChannel creates a logical-channel adapter over tx. Tx must not be nil.
@@ -59,6 +63,9 @@ func (c *Channel) Connect() error {
 	}
 	ctx, cancel := c.newContext()
 	defer cancel()
+	if c.ports != nil {
+		return c.initializePorts(ctx)
+	}
 	response, err := c.tx.Transmit(ctx, []byte(connectAPDU))
 	if err != nil {
 		return fmt.Errorf("initialize eUICC transport: %w", err)
@@ -95,9 +102,19 @@ func (c *Channel) Transmit(command []byte) ([]byte, error) {
 	}
 	ctx, cancel := c.newContext()
 	defer cancel()
+	command, err := c.commandAfterRefresh(ctx, command)
+	if err != nil {
+		return nil, err
+	}
 	response, err := c.tx.Transmit(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("transmit APDU: %w", err)
+	}
+	if c.ports != nil && len(response) >= 2 && response[len(response)-2] == 0x91 {
+		if err := c.handleRefresh(ctx, response[len(response)-1]); err != nil {
+			return nil, fmt.Errorf("complete proactive session after card operation: %w", err)
+		}
+		response[len(response)-2], response[len(response)-1] = 0x90, 0
 	}
 	return response, nil
 }
@@ -110,8 +127,8 @@ func (c *Channel) OpenLogicalChannel(aid []byte) (byte, error) {
 	if len(aid) > maxShortAPDUDataLength {
 		return 0, fmt.Errorf("AID length %d exceeds short APDU limit", len(aid))
 	}
-	if c.channel != 0 {
-		return 0, fmt.Errorf("logical channel %d is already open", c.channel)
+	if c.channel != 0 || c.presented != 0 {
+		return 0, errors.New("logical channel is already open")
 	}
 	ctx, cancel := c.newContext()
 	channel, err := c.openChannel(ctx)
@@ -129,6 +146,9 @@ func (c *Channel) OpenLogicalChannel(aid []byte) (byte, error) {
 		cleanupCancel()
 		return 0, errors.Join(err, cleanupErr)
 	}
+	if c.ports != nil {
+		c.presented, c.aid = channel, bytes.Clone(aid)
+	}
 	return channel, nil
 }
 
@@ -139,6 +159,15 @@ func (c *Channel) CloseLogicalChannel(channel byte) error {
 	}
 	ctx, cancel := c.newContext()
 	defer cancel()
+	if c.presented != 0 && channel == c.presented {
+		if c.channel != 0 {
+			if err := c.closeLogicalChannel(ctx, c.channel); err != nil {
+				return err
+			}
+		}
+		c.presented, c.aid = 0, nil
+		return nil
+	}
 	return c.closeLogicalChannel(ctx, channel)
 }
 

@@ -3,7 +3,7 @@ package lpa
 import "testing"
 
 func TestActivationCodeForms(t *testing.T) {
-	for _, input := range []string{"1$DP.EXAMPLE$ABC$$1", "LPA:1$DP.EXAMPLE$ABC$$1$extension"} {
+	for _, input := range []string{"1$DP.EXAMPLE$ABC$$1", "LPA:1$DP.EXAMPLE$ABC$$1$$$extension"} {
 		var code ActivationCode
 		if err := code.UnmarshalText([]byte(input)); err != nil {
 			t.Fatal(err)

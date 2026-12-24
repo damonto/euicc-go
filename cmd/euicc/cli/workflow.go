@@ -14,7 +14,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type prompts struct {
@@ -68,15 +68,16 @@ func (p *prompts) confirm(ctx context.Context, label string) error {
 }
 
 func (c command) deleteProfile(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) error {
-	if !c.yes {
-		p := newPrompts(ctx, in, diag)
-		answer, err := p.line(ctx, "Permanently delete profile "+c.iccid+"? Type yes to continue: ", false)
-		if err != nil {
-			return err
-		}
-		if answer != "yes" {
-			return errors.New("profile deletion canceled")
-		}
+	p := newPrompts(ctx, in, diag)
+	if err := p.confirm(ctx, "Permanently delete profile "+c.iccid+"?"); err != nil {
+		return err
+	}
+	answer, err := p.line(ctx, "This removes the installed profile. Type its ICCID to confirm: ", false)
+	if err != nil {
+		return errors.Join(lpa.ErrPostponed, err)
+	}
+	if answer != c.iccid {
+		return lpa.ErrRejected
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -107,11 +108,26 @@ func (c command) installOptions(p *prompts) *lpa.DownloadOptions {
 	return &lpa.DownloadOptions{
 		Device:     c.info,
 		OnProgress: func(stage lpa.DownloadStage) { fmt.Fprintln(p.out, stage) },
-		Confirm: func(ctx context.Context, profile *sgp22.ProfileInfo, strong bool) error {
-			if strong {
-				return fmt.Errorf("trusted device confirmation required: %w", lpa.ErrPostponed)
+		Confirm: func(ctx context.Context, profile *sgp22v3.ProfileInfo, strong bool) error {
+			if message := app.ProviderMessage(profile.ServiceProviderMessage); message != "" {
+				fmt.Fprintln(p.out, message)
 			}
 			label := fmt.Sprintf("Install %s from %s (ICCID %s)?", cell(profile.ProfileName), cell(profile.ServiceProviderName), profile.ICCID)
+			if strong {
+				if p.terminal == nil {
+					return fmt.Errorf("strong confirmation requires an interactive terminal: %w", lpa.ErrPostponed)
+				}
+				if profile.ProfilePolicyRules.DisablingNotAllowed {
+					fmt.Fprintln(p.out, "This profile may prevent disabling under the operator policy.")
+				}
+				if profile.ProfilePolicyRules.DeletionNotAllowed {
+					fmt.Fprintln(p.out, "This profile may prevent deletion under the operator policy.")
+				}
+				if err := p.confirm(ctx, label); err != nil {
+					return err
+				}
+				return p.confirm(ctx, "Confirm installation under the displayed policy?")
+			}
 			if c.yes {
 				fmt.Fprintln(p.out, label)
 				return nil
@@ -122,14 +138,15 @@ func (c command) installOptions(p *prompts) *lpa.DownloadOptions {
 }
 
 func (c command) download(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
-	opts := c.installOptions(newPrompts(ctx, in, diag))
+	p := newPrompts(ctx, in, diag)
+	opts := c.installOptions(p)
 	opts.GetConfirmationCode = func(context.Context) (string, error) {
 		if c.confirmationCode == "" {
 			return "", fmt.Errorf("operator requires --confirmation-code: %w", lpa.ErrPostponed)
 		}
 		return c.confirmationCode, nil
 	}
-	result, err := card.Download(ctx, c.activationCode, opts)
+	result, err := card.Download(ctx, c.activationCode, opts, lpa.RPMOptions{Confirm: p.confirmRPM})
 	return reportInstall(out, diag, result, err)
 }
 
@@ -139,35 +156,102 @@ func (c command) processEvent(ctx context.Context, card app.Session, in io.Reade
 	opts.GetConfirmationCode = func(ctx context.Context) (string, error) {
 		return p.line(ctx, "Operator confirmation code: ", true)
 	}
-	entries, result, err := card.ProcessEvent(ctx, sgp22.EventEntry{Address: c.server, EventID: c.eventID}, opts)
+	entries, result, err := card.ProcessEvent(ctx, sgp22v3.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts, lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM})
 	if err == nil && entries != nil {
 		return printEvents(out, entries, false)
 	}
 	return reportInstall(out, diag, result, err)
 }
 
+func (c command) runRPM(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+	p := newPrompts(ctx, in, diag)
+	opts := lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM}
+	var results []lpa.RPMResult
+	var err error
+	if c.name == "profile update" {
+		results, err = card.PollProfile(ctx, c.iccid, opts)
+	} else {
+		results, err = card.RunRPM(ctx, c.activationCode, opts)
+	}
+	return reportInstall(out, diag, app.InstallResult{RPM: results, NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}, err)
+}
+
+func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) error {
+	strong := false
+	for _, cmd := range commands {
+		fmt.Fprintln(p.out, cell(app.RPMCommandLabel(cmd)))
+		strong = strong || cmd.Strong
+	}
+	if strong && p.terminal == nil {
+		return fmt.Errorf("strong RPM confirmation requires an interactive terminal: %w", lpa.ErrPostponed)
+	}
+	if err := p.confirm(ctx, "Execute these remote profile commands?"); err != nil {
+		return err
+	}
+	if strong {
+		return p.confirm(ctx, "Confirm permanent profile deletion?")
+	}
+	return nil
+}
+
+func (c command) transfer(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+	p := newPrompts(ctx, in, diag)
+	opts := lpa.TransferOptions{Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC, Confirm: func(ctx context.Context, profile *sgp22v3.ProfileInfo, message *sgp22v3.LocalisedTextMessage) error {
+		if p.terminal == nil {
+			return fmt.Errorf("device change requires an interactive terminal: %w", lpa.ErrPostponed)
+		}
+		if note := app.ProviderMessage(message); note != "" {
+			fmt.Fprintln(p.out, note)
+		}
+		if err := p.confirm(ctx, "Transfer "+cell(profile.ProfileName)+" ("+profile.ICCID.String()+") to the new device?"); err != nil {
+			return err
+		}
+		return p.confirm(ctx, "Confirm transfer, including disabling or removing the source profile if required?")
+	}, GetConfirmationCode: func(ctx context.Context) (string, error) { return p.line(ctx, "Operator confirmation code: ", true) }}
+	var failures []error
+	for _, id := range c.transferIDs {
+		if ctx.Err() != nil {
+			return errors.Join(append(failures, ctx.Err())...)
+		}
+		code, err := card.Transfer(ctx, id, opts)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", id, err))
+			continue
+		}
+		if _, err = fmt.Fprintln(out, id, code); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func reportInstall(out, diag io.Writer, result app.InstallResult, err error) error {
+	for _, line := range app.RPMResultLines(result.RPM) {
+		if _, writeErr := fmt.Fprintln(out, line); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+	}
 	if result.Installed {
 		_, writeErr := fmt.Fprintln(out, "Installed profile", result.ISDPAID)
 		err = errors.Join(err, writeErr)
 	}
 	if result.NotificationPending {
-		fmt.Fprintln(diag, "Installation notification pending. Retry with euicc notification send using the same device.")
+		fmt.Fprintln(diag, "Notification pending. Retry with euicc notification send using the same device.")
 	}
 	return err
 }
 
-func printEvents(out io.Writer, events []sgp22.EventEntry, asJSON bool) error {
+func printEvents(out io.Writer, events []sgp22v3.EventEntry, asJSON bool) error {
 	if asJSON {
 		if events == nil {
-			events = []sgp22.EventEntry{}
+			events = []sgp22v3.EventEntry{}
 		}
 		return json.NewEncoder(out).Encode(events)
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "HOST\tEVENT_ID")
+	fmt.Fprintln(tw, "HOST\tEVENT_ID\tSOURCE_OID\tEVENT_TYPE")
 	for _, event := range events {
-		fmt.Fprintf(tw, "%s\t%s\n", cell(event.Address), cell(event.EventID))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", cell(event.Address), cell(event.EventID), cell(event.SourceOID), event.EventType)
 	}
 	return tw.Flush()
 }

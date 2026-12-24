@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
+	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 	"github.com/damonto/wwan-go/modem"
 )
 
@@ -70,11 +72,11 @@ func TestResolve(t *testing.T) {
 
 type switchCard struct {
 	sgp22.Transmitter
-	requests []*sgp22.ProfileOperationRequest
+	requests []*sgp22v3.ProfileOperationRequest
 }
 
 func (card *switchCard) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
-	req := request.(*sgp22.ProfileOperationRequest)
+	req := request.(*sgp22v3.ProfileOperationRequest)
 	card.requests = append(card.requests, req)
 	return response.UnmarshalBERTLV(bertlv.NewChildren(
 		bertlv.ContextSpecific.Constructed(uint64(req.Operation)),
@@ -90,10 +92,10 @@ func TestSwitchRequestsRefreshWithSelectedICCID(t *testing.T) {
 	}
 	card := &switchCard{}
 	s := &cardSession{client: &lpa.Client{APDU: card}}
-	if err := s.Enable(iccid); err != nil {
+	if _, err := s.Switch(t.Context(), iccid, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Disable(iccid); err != nil {
+	if _, err := s.Switch(t.Context(), iccid, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(card.requests) != 2 {
@@ -106,3 +108,60 @@ func TestSwitchRequestsRefreshWithSelectedICCID(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileSwitchPortAssignment(t *testing.T) {
+	const id = "8944476500001224158"
+	for _, tc := range []struct {
+		mode          string
+		port, command int
+		wantTarget    bool
+	}{
+		{"a1", 1, 1, true}, {"a2", -1, 2, false}, {"b", 0, 0, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			target, err := (Target{Device: Device{Driver: "ccid", Device: "Reader"}}).WithPort(tc.mode, tc.port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := &portSwitchCard{mode: target.MEP}
+			if target.MEP == iso7816.MEPA2 {
+				card.assigned = byte(tc.command)
+			}
+			session := &cardSession{client: &lpa.Client{APDU: card}, target: target}
+			port, err := session.Switch(t.Context(), id, true)
+			if err != nil || port == nil || int(*port) != tc.command {
+				t.Fatalf("returned port %v, err %v", port, err)
+			}
+			if (card.req.TargetPort != nil) != tc.wantTarget || (card.req.TargetPort != nil && int(*card.req.TargetPort) != tc.port) || (card.req.Refresh && tc.mode == "a2") {
+				t.Fatalf("bad port or refresh: %+v", card.req)
+			}
+		})
+	}
+}
+
+func TestUnexpectedAssignedPort(t *testing.T) {
+	card := &portSwitchCard{mode: iso7816.SEP, assigned: 1}
+	session := &cardSession{client: &lpa.Client{APDU: card}}
+	port, err := session.Switch(t.Context(), "8944476500001224158", true)
+	if port != nil || !errors.Is(err, lpa.ErrStateUncertain) {
+		t.Fatalf("port = %v, err = %v", port, err)
+	}
+}
+
+type portSwitchCard struct {
+	mode iso7816.MEPMode
+	sgp22.Transmitter
+	assigned byte
+	req      *sgp22v3.ProfileOperationRequest
+}
+
+func (c *portSwitchCard) Transmit(req bertlv.Marshaler, out bertlv.Unmarshaler) error {
+	c.req = req.(*sgp22v3.ProfileOperationRequest)
+	children := []*bertlv.TLV{bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{0})}
+	if c.assigned != 0 {
+		children = append(children, bertlv.NewValue(bertlv.ContextSpecific.Primitive(1), []byte{c.assigned}))
+	}
+	return out.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(uint64(c.req.Operation)), children...))
+}
+
+func (c *portSwitchCard) PortConfiguration() (iso7816.MEPMode, byte, byte) { return c.mode, 2, 0 }

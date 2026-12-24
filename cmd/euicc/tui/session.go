@@ -82,13 +82,12 @@ func (m *model) readProfile(id string) tea.Cmd {
 }
 
 func (m *model) mutate(action, id, name string) tea.Cmd {
-	return startCommand(m, "Applying change…", func(_ context.Context, c *connection) (profileChanged, error) {
+	return startCommand(m, "Applying change…", func(ctx context.Context, c *connection) (profileChanged, error) {
 		var err error
+		var port *byte
 		switch action {
-		case "enable":
-			err = c.card.Enable(id)
-		case "disable":
-			err = c.card.Disable(id)
+		case "enable", "disable":
+			port, err = c.card.Switch(ctx, id, action == "enable")
 		case "delete":
 			err = c.card.Delete(id)
 		case "rename":
@@ -99,7 +98,7 @@ func (m *model) mutate(action, id, name string) tea.Cmd {
 		// A lost response may follow a successful change. Read the card again
 		// before offering another operation, without resubmitting the change.
 		snapshot, readErr := c.refreshProfiles()
-		return profileChanged{snapshot: snapshot, writeErr: err}, readErr
+		return profileChanged{snapshot: snapshot, writeErr: err, port: port}, readErr
 	})
 }
 

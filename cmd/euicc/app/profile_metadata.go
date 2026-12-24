@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // ProfileMetadata is populated by the single-profile detail query. For slices,
@@ -64,7 +65,7 @@ func serviceData(entries []sgp22.VendorExtension) []ServiceData {
 	return values
 }
 
-func profileMetadata(p *sgp22.ProfileInfo) *ProfileMetadata {
+func profileMetadata(p *sgp22v3.ProfileInfo) *ProfileMetadata {
 	m := new(ProfileMetadata)
 	if p.HasField(sgp22.TagProfileOwner) {
 		owner := p.ProfileOwner
@@ -115,6 +116,9 @@ func profileMetadata(p *sgp22.ProfileInfo) *ProfileMetadata {
 
 func ProfileFields(p Profile) []InfoField {
 	fields := []InfoField{{"ICCID", p.ICCID}, {"State", p.State}, {"Name", p.Name}, {"Nickname", p.Nickname}, {"Provider", p.Provider}, {"Class", p.Class}, {"ISD-P AID", p.ISDPAID}}
+	if p.Port != nil {
+		fields = append(fields, InfoField{"eSIM port", fmt.Sprint(*p.Port)})
+	}
 	m := p.Metadata
 	if m == nil {
 		return fields

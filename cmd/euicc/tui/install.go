@@ -5,8 +5,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type installPage uint8
@@ -21,29 +22,37 @@ const (
 	eventsPage
 	outcomePage
 	matchingPage
+	recoveryPage
+	transferByICCIDPage
+	destinationEIDPage
+	destinationTACPage
 )
 
 type installFlow struct {
-	consentOffset                     int
-	page                              installPage
-	input, activation, server, status string
-	form                              downloadForm
-	stage                             lpa.DownloadStage
-	host                              string
-	device                            lpa.DeviceInfo
-	events                            []sgp22.EventEntry
-	cursor                            int
-	job                               *installJob
-	prompt                            installPrompt
-	outcome                           app.InstallResult
-	failure                           error
+	pollICCID                                                   string
+	transferICCID, destinationEID, destinationTAC, transferCode string
+	discovery                                                   bool
+	rpm                                                         bool
+	recoveryICCID                                               string
+	consentOffset                                               int
+	page                                                        installPage
+	input, activation, server, status                           string
+	form                                                        downloadForm
+	stage                                                       lpa.DownloadStage
+	host                                                        string
+	device                                                      lpa.DeviceInfo
+	events                                                      []sgp22v3.EventEntry
+	cursor                                                      int
+	job                                                         *installJob
+	prompt                                                      installPrompt
+	outcome                                                     app.InstallResult
+	failure                                                     error
 }
 
 func (m *model) startInstall(discovery bool) tea.Cmd {
-	m.install = &installFlow{page: activationPage}
+	m.install = &installFlow{page: activationPage, discovery: discovery}
 	if discovery {
 		m.install.page = serverPage
-		m.install.input = app.DefaultDiscoveryServer
 	}
 	return nil
 }
@@ -80,6 +89,10 @@ func (m *model) installUpdate(msg tea.Msg) tea.Cmd {
 			m.freeStorage = msg.freeStorage
 		}
 		f.job = nil
+		f.consentOffset = 0
+		if msg.transferCode != "" {
+			f.transferCode = msg.transferCode
+		}
 		f.prompt = installPrompt{}
 		f.input, f.status = "", ""
 		if m.quitting {
@@ -116,7 +129,7 @@ func (m *model) installUpdate(msg tea.Msg) tea.Cmd {
 }
 
 func (f *installFlow) editable() bool {
-	return f.page == activationPage || f.page == serverPage || f.page == identityPage || f.page == codePage || f.page == matchingPage
+	return f.page == destinationEIDPage || f.page == destinationTACPage || f.page == recoveryPage || f.page == transferByICCIDPage || f.page == activationPage || f.page == serverPage || f.page == identityPage || f.page == codePage || f.page == matchingPage
 }
 
 func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
@@ -143,15 +156,27 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if f.page == activationPage {
+		fields := downloadFieldCount
+		if f.rpm {
+			fields = confirmationField
+		}
 		switch k {
 		case "tab", "down":
-			f.form.focus = (f.form.focus + 1) % downloadFieldCount
+			f.form.focus = (f.form.focus + 1) % fields
 		case "shift+tab", "up":
-			f.form.focus = (f.form.focus + downloadFieldCount - 1) % downloadFieldCount
+			f.form.focus = (f.form.focus + fields - 1) % fields
 		case "enter":
 			return m.installSubmit()
 		default:
 			f.form.setCurrent(editText(*f.form.current(), key))
+		}
+		return nil
+	}
+	if f.page == identityPage && k == "f2" && m.target.MEP == iso7816.SEP {
+		if f.device.Capabilities.FormFactor == 0 {
+			f.device.Capabilities.FormFactor = 1
+		} else {
+			f.device.Capabilities.FormFactor = 0
 		}
 		return nil
 	}
@@ -189,6 +214,15 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	case outcomePage:
+		if k == "up" || k == "down" {
+			_, w, h, _, _ := m.frame()
+			if k == "up" {
+				f.consentOffset = max(0, f.consentOffset-1)
+			} else {
+				f.consentOffset = min(max(0, len(m.outcomeLines(w))-h), f.consentOffset+1)
+			}
+			return nil
+		}
 		if k == "enter" {
 			return m.leaveInstall()
 		}
@@ -200,7 +234,7 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) leaveInstall() tea.Cmd {
-	refresh := m.install.outcome.Installed
+	refresh := m.install.outcome.Installed || m.install.rpm || len(m.install.outcome.RPM) != 0 || m.install.transferICCID != ""
 	m.install = nil
 	if refresh {
 		return m.open(m.target.Slot)
@@ -227,21 +261,41 @@ func (m *model) installSubmit() tea.Cmd {
 			return nil
 		}
 		f.activation = ac
-		return m.runInstall(sgp22.EventEntry{})
-	case serverPage:
-		if f.input == "" {
-			f.status = "Enter the SM-DS hostname."
+		return m.runInstall(sgp22v3.EventEntry{})
+	case destinationEIDPage:
+		if f.input != "" && (len(f.input) != 32 || strings.Trim(f.input, "0123456789") != "") {
+			f.status = "Enter a 32-digit EID or leave blank."
 			return nil
 		}
-		f.server = f.input
+		f.destinationEID, f.input, f.status, f.page = f.input, "", "", destinationTACPage
+		return nil
+	case destinationTACPage:
+		if f.input != "" && (len(f.input) != 8 || strings.Trim(f.input, "0123456789") != "") {
+			f.status = "Enter an 8-digit TAC or leave blank."
+			return nil
+		}
+		f.destinationTAC = f.input
+	case recoveryPage, transferByICCIDPage:
+		if (len(f.input) != 19 && len(f.input) != 20) || strings.Trim(f.input, "0123456789") != "" {
+			f.status = "Enter the deleted profile’s full ICCID."
+			return nil
+		}
+		if f.page == transferByICCIDPage {
+			f.transferICCID, f.input, f.status, f.page = f.input, "", "", destinationEIDPage
+			return nil
+		}
+		f.recoveryICCID = f.input
+	case serverPage:
+		f.server = strings.TrimSpace(f.input)
 	case identityPage:
 		device, err := app.ParseDeviceInfo(f.input)
 		if err != nil {
 			f.status = err.Error()
 			return nil
 		}
+		device.Capabilities.FormFactor = f.device.Capabilities.FormFactor
 		f.device = device
-		return m.runInstall(sgp22.EventEntry{})
+		return m.runInstall(sgp22v3.EventEntry{})
 	case codePage:
 		if f.input == "" {
 			f.status = "Enter the operator confirmation code."

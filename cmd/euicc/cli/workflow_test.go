@@ -10,21 +10,22 @@ import (
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type workflowCard struct {
 	app.Session
 	deleted, activation, confirmation string
-	event                             sgp22.EventEntry
+	event                             sgp22v3.EventEntry
 	strong                            bool
 }
 
 func (c *workflowCard) Delete(id string) error { c.deleted = id; return nil }
-func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.DownloadOptions) (app.InstallResult, error) {
+func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
 	c.activation = code
 	opts.OnProgress(lpa.DownloadStageAuthenticateClient)
-	if err := opts.Confirm(ctx, &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Carrier"}, c.strong); err != nil {
+	if err := opts.Confirm(ctx, &sgp22v3.ProfileInfo{ProfileFields: sgp22v3.ProfileFields{ProfileName: "Travel", ServiceProviderName: "Carrier"}, ServiceProviderMessage: &sgp22v3.LocalisedTextMessage{LanguageTag: "en", Message: "Carrier terms\nconfirm"}}, c.strong); err != nil {
 		return app.InstallResult{}, err
 	}
 	var err error
@@ -34,9 +35,9 @@ func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.Down
 	}
 	return app.InstallResult{Installed: true, NotificationPending: true, ISDPAID: "01"}, lpa.ErrNotificationPending
 }
-func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22.EventEntry, opts *lpa.DownloadOptions) ([]sgp22.EventEntry, app.InstallResult, error) {
+func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22v3.EventEntry, opts *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22v3.EventEntry, app.InstallResult, error) {
 	c.event = e
-	return []sgp22.EventEntry{{Address: "next.example.com", EventID: "next"}}, app.InstallResult{}, nil
+	return []sgp22v3.EventEntry{{Address: "next.example.com", EventID: "next"}}, app.InstallResult{}, nil
 }
 
 func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
@@ -53,6 +54,9 @@ func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Installed profile 01") || !strings.Contains(diag.String(), "notification send") || !strings.Contains(diag.String(), "Travel from Carrier") {
 		t.Fatalf("output %q, diagnostics %q", out.String(), diag.String())
+	}
+	if !strings.Contains(diag.String(), `Provider message ("en"): "Carrier terms\nconfirm"`) {
+		t.Fatalf("missing escaped provider message: %q", diag.String())
 	}
 	if strings.Contains(strings.ToLower(out.String()+diag.String()), "secret-") {
 		t.Fatal("download credential in output")
@@ -112,19 +116,87 @@ func TestDeleteChecksConsent(t *testing.T) {
 	if err := c.execute(t.Context(), card, strings.NewReader("no\n"), io.Discard, io.Discard); err == nil || card.deleted != "" {
 		t.Fatalf("rejected deletion: %v", err)
 	}
-	if err := c.execute(t.Context(), card, strings.NewReader("yes\n"), io.Discard, io.Discard); err != nil || card.deleted != id {
+	if err := c.execute(t.Context(), card, strings.NewReader("yes\n"+id+"\n"), io.Discard, io.Discard); err != nil || card.deleted != id {
 		t.Fatalf("confirmed deletion: %v", err)
 	}
 }
 
 func TestFollowNestedDiscoveryEvent(t *testing.T) {
-	c, err := parse([]string{"--identity", "12345678", "discovery", "process", "root.example.com", "first"})
+	c, err := parse([]string{"--identity", "12345678", "discovery", "process", "root.example.com", "first", "1.2.3", "2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	card := &workflowCard{}
-	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || !strings.Contains(out.String(), "next.example.com") {
+	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || card.event.SourceOID != "1.2.3" || card.event.EventType != 2 || !strings.Contains(out.String(), "next.example.com") {
 		t.Fatalf("discovery event: %q %v", out.String(), err)
+	}
+}
+
+type changingCard struct {
+	app.Session
+	attempts []string
+}
+
+func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferOptions) (string, error) {
+	c.attempts = append(c.attempts, id)
+	if len(c.attempts) == 1 {
+		return "", lpa.ErrRejected
+	}
+	if opts.TargetTAC != "12345678" || opts.Confirm == nil {
+		return "", errors.New("missing transfer options")
+	}
+	return "LPA:1$download.example$ORDER", nil
+}
+
+func TestTransferReportsPerProfileOutcome(t *testing.T) {
+	args := []string{"--identity", "11112222", "profile", "transfer", "--target-tac", "12345678", "0123456789012345678", "0123456789012345679"}
+	cmd, err := parse(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := new(changingCard)
+	var out, diag bytes.Buffer
+	err = cmd.execute(t.Context(), card, strings.NewReader(""), &out, &diag)
+	if !errors.Is(err, lpa.ErrRejected) || len(card.attempts) != 2 || out.String() != "0123456789012345679 LPA:1$download.example$ORDER\n" {
+		t.Fatalf("attempts %v output %q err %v", card.attempts, out.String(), err)
+	}
+	if strings.Contains(diag.String(), "$ORDER") {
+		t.Fatalf("diagnostics leaked activation code: %s", diag.String())
+	}
+}
+
+type resetCard struct {
+	app.Session
+	requests []sgp22.EuiccMemoryResetRequest
+}
+
+func (c *resetCard) EID() (string, error) { return "89000000000000000000000000000001", nil }
+func (c *resetCard) MemoryReset(req sgp22.EuiccMemoryResetRequest) error {
+	c.requests = append(c.requests, req)
+	return nil
+}
+
+func TestResetRequiresSelectedOperationsAndCardEID(t *testing.T) {
+	if _, err := parse([]string{"card", "reset"}); err == nil {
+		t.Fatal("reset accepted without a selection")
+	}
+	card := new(resetCard)
+	cmd, err := parse([]string{"card", "reset", "--operational", "--default-address"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []string{"n\n", "y\nwrong-card\n"} {
+		if err := cmd.execute(t.Context(), card, strings.NewReader(answer), io.Discard, io.Discard); err == nil || len(card.requests) != 0 {
+			t.Fatalf("reset after rejected confirmation: %v", err)
+		}
+	}
+	eid, _ := card.EID()
+	if err := cmd.execute(t.Context(), card, strings.NewReader("y\n"+eid+"\n"), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := sgp22.EuiccMemoryResetRequest{DeleteOperationalProfiles: true, ResetDefaultSMDPAddress: true}
+	if len(card.requests) != 1 || card.requests[0] != want {
+		t.Fatalf("reset selections: %+v", card.requests)
 	}
 }

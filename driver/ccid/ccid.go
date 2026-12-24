@@ -78,11 +78,10 @@ func (c *Reader) Connect() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
-	reader, err := wwanccid.Open(ctx, c.reader)
+	channel, err := openChannel(ctx, c.reader, c.options)
 	if err != nil {
 		return fmt.Errorf("open CCID reader %q: %w", c.reader, err)
 	}
-	channel := iso7816.NewChannel(reader, c.options...)
 	if err := channel.Connect(); err != nil {
 		return errors.Join(err, channel.Disconnect())
 	}
@@ -135,4 +134,12 @@ func (c *Reader) smartCardChannel() (*iso7816.Channel, error) {
 		return nil, errors.New("ccid reader is not connected")
 	}
 	return c.channel, nil
+}
+
+// PortConfiguration reports the MEP configuration negotiated at connection time.
+func (c *Reader) PortConfiguration() (iso7816.MEPMode, byte, byte) {
+	if c.channel == nil {
+		return iso7816.SEP, 0, 0
+	}
+	return c.channel.PortConfiguration()
 }

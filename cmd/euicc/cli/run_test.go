@@ -3,10 +3,19 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 )
@@ -198,5 +207,39 @@ func TestDeviceListShowsNameAndActiveProfile(t *testing.T) {
 				t.Fatalf("unexpected device list: %s", out.String())
 			}
 		}
+	}
+}
+
+func TestTestCITrustAnchor(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := x509.NewCertPool()
+	expected.AddCert(cert)
+	for _, data := range [][]byte{der, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})} {
+		path := filepath.Join(t.TempDir(), "ci")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		roots, err := loadTestCI(path)
+		if err != nil || !roots.Equal(expected) {
+			t.Fatalf("loadTestCI: %v", err)
+		}
+	}
+	b := &backendStub{}
+	var diag bytes.Buffer
+	code := Run(t.Context(), []string{"--driver", "ccid", "--device", "fixture", "--test-ci", filepath.Join(t.TempDir(), "absent"), "notification", "send"}, strings.NewReader(""), &bytes.Buffer{}, &diag, b)
+	if code != 2 || b.target.Device.Device != "" || !strings.Contains(diag.String(), "--test-ci") {
+		t.Fatalf("exit %d, target %v, diagnostic %s", code, b.target, diag.String())
 	}
 }

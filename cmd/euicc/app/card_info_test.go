@@ -9,22 +9,23 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 func TestCardPlatformFields(t *testing.T) {
 	caps := make(sgp22.CapabilityBits, 32)
 	caps[sgp22.UICCJavaCard], caps[31] = true, true
-	card := CardInfo{CardPlatform: cardPlatform(&sgp22.EUICCInfo2{
-		EUICCInfo:        sgp22.EUICCInfo{ResponseData: []byte{0xbf, 0x22}, VerificationKeyIDs: [][]byte{{0xfe}, {0x01}}},
-		UICCCapabilities: caps, Category: new(sgp22.CardOther),
-		ForbiddenPolicyRules: &sgp22.ProfilePolicyRules{}, Certification: &sgp22.CertificationData{PlatformLabel: "Example"},
+	card := CardInfo{CardPlatform: cardPlatform(&sgp22v3.EUICCInfo2{
+		EUICCInfo: sgp22v3.EUICCInfo{LowestSVN: sgp22.Version{Major: 2, Minor: 1}, HighestSVN: &sgp22.Version{Major: 3, Minor: 1}, SigningKeyIDsV3: [][]byte{{0x80}}, ResponseData: []byte{0xbf, 0x22}, VerificationKeyIDs: [][]byte{{0xfe}, {0x01}}},
+		LPAMode:   new(0), CardInfo2Fields: sgp22.CardInfo2Fields{UICCCapabilities: caps, Category: new(sgp22.CardOther),
+			ForbiddenPolicyRules: &sgp22.ProfilePolicyRules{}, Certification: &sgp22.CertificationData{PlatformLabel: "Example"}},
 	})}
 	for _, want := range []InfoField{
 		{"Free nonvolatile memory", "0 KiB"}, {"Free volatile memory", "0 KiB"},
 		{"UICC capabilities", "Java Card, bit 31"}, {"CI verification key IDs", "FE, 01"},
 		{"Card category", "other"}, {"Forbidden policy rules", "none"}, {"Certification platform label", "Example"},
-		{"EUICCInfo2 response (hex)", "BF22"},
+		{"EUICCInfo2 response (hex)", "BF22"}, {"Active LPA", "LPAd"}, {"Highest SVN", "3.1.0"}, {"Lowest SVN", "2.1.0"}, {"V3 CI signing key IDs", "80"},
 	} {
 		if !slices.Contains(CardFields(card), want) {
 			t.Errorf("missing %+v", want)
@@ -66,7 +67,7 @@ func TestFormatStorageSize(t *testing.T) {
 type partialInfoCard struct{ sgp22.Transmitter }
 
 func (partialInfoCard) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
-	if _, ok := request.(*sgp22.EuiccConfiguredAddressesRequest); !ok {
+	if _, ok := request.(*sgp22v3.EuiccConfiguredAddressesRequest); !ok {
 		return errors.New("unsupported")
 	}
 	return response.UnmarshalBERTLV(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(60),

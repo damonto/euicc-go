@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // infoCard exercises both sides of the ES10 codecs at the LPA boundary.
@@ -48,8 +49,8 @@ func TestReadEUICCInfo(t *testing.T) {
 	if !bytes.Equal(first.ResponseData, wantResponseData) {
 		t.Fatalf("Info1 ResponseData = %x, want %x", first.ResponseData, wantResponseData)
 	}
-	if !card.request.Tag.Equal(constructed(32)) || first.SVN.String() != "2.5.0" {
-		t.Fatalf("Info1 tag %x, SVN %v", card.request.Tag, first.SVN)
+	if !card.request.Tag.Equal(constructed(32)) || first.LowestSVN.String() != "2.5.0" {
+		t.Fatalf("Info1 tag %x, SVN %v", card.request.Tag, first.LowestSVN)
 	}
 	if !reflect.DeepEqual(first.VerificationKeyIDs, [][]byte{keyB, keyA}) || !reflect.DeepEqual(first.SigningKeyIDs, [][]byte{keyA}) {
 		t.Fatalf("unexpected key IDs: %+v", first)
@@ -120,7 +121,7 @@ func TestProfileDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	tagList := card.request.First(bertlv.Application.Primitive(28))
-	wantTags := "5a4f9f70909192939495b7b699b8bf22"
+	wantTags := "5a4f9f70909192939495b7ba9f24bf20b699b8bf22"
 	if tagList == nil || hex.EncodeToString(tagList.Value) != wantTags || !bytes.Equal(card.request.Select(constructed(0), sgp22.TagICCID).Value, id) {
 		t.Fatalf("unexpected profile detail request: %v", card.request)
 	}
@@ -157,11 +158,11 @@ func TestQueuedInstallationResult(t *testing.T) {
 			t.Fatalf("queued installation result: %+v, %v", result, err)
 		}
 	}
-	other := sgp22.PendingNotification{PendingNotification: children(sequence)}
+	other := sgp22v3.PendingNotification{PendingNotification: children(sequence)}
 	if r, err := other.InstallationResult(); r != nil || err != nil {
 		t.Fatalf("ordinary notification: %v, %v", r, err)
 	}
-	invalid := sgp22.PendingNotification{PendingNotification: children(constructed(55))}
+	invalid := sgp22v3.PendingNotification{PendingNotification: children(constructed(55))}
 	if r, err := invalid.InstallationResult(); r != nil || err == nil {
 		t.Fatalf("invalid installation result: %v, %v", r, err)
 	}

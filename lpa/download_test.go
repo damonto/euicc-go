@@ -15,32 +15,54 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	rsphttp "github.com/damonto/euicc-go/http"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // Simulate card decisions and server replies. The card and HTTP transport are
 // the test boundaries, so the real message codecs and state machine run here.
 type downloadFixture struct {
-	t                 *testing.T
-	confirmErr        error
-	ack               int
-	installationFails bool
-	changePolicy      bool
-	serverMismatch    bool
-	bppIDMismatch     bool
-	cardPrepareFails  bool
-	cascade           bool
-	info1             []byte
-	metadata          *bertlv.TLV
-	result            *bertlv.TLV
-	challenges        int
-	segments          int
-	removed           []sgp22.SequenceNumber
-	cancellations     []sgp22.CancelSessionReason
-	prepareCode       string
-	matchingIDs       []string
-	notifications     int
-	requestedBPP      bool
+	t                  *testing.T
+	confirmErr         error
+	ack                int
+	installationFails  bool
+	changePolicy       bool
+	addBoundProxy      bool
+	serverMismatch     bool
+	bppIDMismatch      bool
+	cardPrepareFails   bool
+	eventType          byte
+	cascade            bool
+	signatureError     bool
+	eventTxMismatch    bool
+	lacksEventSigning  bool
+	pinnedRequests     int
+	expectedInfo1      []byte
+	rpmAfterInstall    bool
+	defaultAllowedCI   []byte
+	matchingSources    []uint64
+	unsignedEvent      bool
+	info2              []byte
+	info2Reads         int
+	initRequests       int
+	legacyServer       bool
+	omitServerCaps     bool
+	serverCapabilities []byte
+	cancelReports      int
+	emptyAuthReply     bool
+	badSignature       bool
+	authAPDU           *bertlv.TLV
+	info1              []byte
+	metadata           *bertlv.TLV
+	result             *bertlv.TLV
+	challenges         int
+	segments           int
+	removed            []sgp22.SequenceNumber
+	cancellations      []sgp22.CancelSessionReason
+	prepareCode        string
+	matchingIDs        []string
+	notifications      int
+	requestedBPP       bool
 }
 
 var (
@@ -58,12 +80,18 @@ func newDownloadFixture(t *testing.T) *downloadFixture {
 	meta := children(constructed(37), value(sgp22.TagICCID, make([]byte, 10)),
 		value(sgp22.TagServiceProviderName, []byte("Operator")), value(sgp22.TagProfileName, []byte("Travel")))
 	// Long-form BER length and an unmodelled field make re-encoding detectable.
-	info1 := []byte{0xbf, 0x20, 0x81, 12, 0x82, 3, 2, 5, 0, 0xa9, 0, 0xaa, 0, 0x8b, 1, 1}
+	info1 := []byte{0xbf, 0x20, 0x81, 47, 0x82, 3, 2, 1, 0, 0xa9, 0, 0xaa, 0}
+	info1 = append(info1, 0xb1, 22, 4, 20)
+	info1 = append(info1, make([]byte, 20)...)
+	info1 = append(info1, 0x88, 4, 0, 0x28, 0x11, 0x61, 0x93, 3, 3, 1, 0, 0x8b, 1, 1)
 	return &downloadFixture{t: t, metadata: meta, info1: info1, ack: 204}
 }
 
 func (f *downloadFixture) packageForCard() *bertlv.TLV {
 	meta := f.metadata.Clone()
+	if f.addBoundProxy {
+		meta.Children = append(meta.Children, children(constructed(28)))
+	}
 	if f.changePolicy {
 		meta.Children = append(meta.Children, value(sgp22.TagProfilePolicyRules, []byte{5, 0x20}))
 	}
@@ -97,24 +125,52 @@ func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unm
 	var reply *bertlv.TLV
 	signed := children(sequence, value(primitive(0), []byte{1}))
 	switch req := request.(type) {
+	case *sgp22v3.EuiccConfiguredAddressesRequest:
+		reply = children(constructed(60), value(primitive(0), []byte("dp.example")), value(primitive(1), nil))
+		if f.defaultAllowedCI != nil {
+			reply.Children = append(reply.Children, value(primitive(3), f.defaultAllowedCI))
+		}
 	case *sgp22.GetEuiccChallengeRequest:
 		f.challenges++
 		reply = children(constructed(46), value(primitive(0), make([]byte, 16)))
 	case *sgp22.GetEuiccInfoRequest:
+		if req.Version == sgp22.EuiccInfoVersion2 {
+			f.info2Reads++
+			return response.(sgp22.ResponseAPDUUnmarshaler).UnmarshalResponseAPDU(f.info2)
+		}
 		return response.(sgp22.ResponseAPDUUnmarshaler).UnmarshalResponseAPDU(f.info1)
-	case *sgp22.AuthenticateServerRequest:
-		f.matchingIDs = append(f.matchingIDs, string(req.MatchingID))
+	case *sgp22v3.AuthenticateServerRequest:
+		wire, err := request.MarshalBERTLV()
+		if err != nil {
+			return err
+		}
+		f.authAPDU = wire
+		ctx := wire.First(constructed(0))
+		var matchingID string
+		if id := ctx.First(primitive(0)); id != nil {
+			matchingID = string(id.Value)
+		}
+		f.matchingIDs = append(f.matchingIDs, matchingID)
+		if source := ctx.First(constructed(3)); source != nil && len(source.Children) == 1 {
+			f.matchingSources = append(f.matchingSources, source.Children[0].Tag.Value())
+		}
 		reply = children(constructed(56), children(constructed(0), signed, signature(), children(sequence), children(sequence)))
-	case *sgp22.PrepareDownloadRequest:
+	case *sgp22v3.VerifySmdsResponseRequest:
+		if f.signatureError {
+			reply = children(constructed(69), value(primitive(1), []byte{2}))
+			break
+		}
+		reply = children(constructed(69), value(primitive(0), nil))
+	case *sgp22v3.PrepareDownloadRequest:
 		f.prepareCode = string(req.ConfirmationCode)
 		reply = children(constructed(33), children(constructed(0), signed, signature()))
 		if f.cardPrepareFails {
-			reply = children(constructed(33), children(constructed(1), value(primitive(0), []byte{1}), value(primitive(1), []byte{2})))
+			reply = children(constructed(33), children(constructed(1), value(primitive(0), []byte{1}), value(bertlv.Universal.Primitive(2), []byte{2})))
 		}
 	case *sgp22.CancelSessionRequest:
 		f.cancellations = append(f.cancellations, req.Reason)
 		reply = children(constructed(65), children(constructed(0), signed, signature()))
-	case *sgp22.RetrieveNotificationsListRequest:
+	case *sgp22v3.RetrieveNotificationsListRequest:
 		reply = children(constructed(43), children(constructed(0), f.result))
 	case *sgp22.NotificationSentRequest:
 		f.removed = append(f.removed, req.SequenceNumber)
@@ -132,31 +188,82 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	reply := map[string]any{"transactionId": "01", "header": map[string]any{"functionExecutionStatus": map[string]string{"status": "Executed-Success"}}}
 	switch path.Base(req.URL.Path) {
 	case "initiateAuthentication":
-		var request sgp22.ES9InitiateAuthenticationRequest
+		f.initRequests++
+		var request sgp22v3.ES9InitiateAuthenticationRequest
 		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(request.Info1, f.info1) {
+		if capability := request.LPARSPCapability; capability == nil || !capability.Tag.Equal(primitive(5)) || !bytes.Equal(capability.Value, []byte{2, 0xc4}) {
+			return nil, errors.New("missing LPA capability in initiateAuthentication")
+		}
+		if f.expectedInfo1 != nil && bytes.Equal(request.Info1, f.expectedInfo1) {
+			f.pinnedRequests++
+		} else if !bytes.Equal(request.Info1, f.info1) {
 			return nil, errors.New("euiccInfo1 changed in transit")
 		}
 		host := req.URL.Host
 		if f.serverMismatch {
 			host = "different.example"
 		}
-		reply["serverSigned1"] = children(sequence, value(primitive(0), []byte{1}), value(primitive(1), make([]byte, 16)), value(primitive(3), []byte(host)), value(primitive(4), make([]byte, 16)))
+		serverCaps := []byte{6, 0xc0}
+		if f.lacksEventSigning {
+			serverCaps = []byte{7, 0x80}
+		}
+		if f.serverCapabilities != nil {
+			serverCaps = f.serverCapabilities
+		}
+		signed1 := children(sequence, value(primitive(0), []byte{1}), value(primitive(1), make([]byte, 16)), value(primitive(3), []byte(host)), value(primitive(4), make([]byte, 16)))
+		reply["serverSigned1"] = signed1
 		reply["serverSignature1"] = signature()
-		reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), make([]byte, 20))
-		reply["serverCertificate"] = children(sequence)
+		if f.badSignature {
+			reply["serverSignature1"] = value(bertlv.Application.Primitive(55), []byte{0})
+		}
+		if f.legacyServer {
+			reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), make([]byte, 20))
+		} else {
+			signed1.Children = append(signed1.Children, children(constructed(5), value(primitive(0), []byte{3, 1, 0}), value(primitive(1), []byte{0xff}), value(primitive(2), make([]byte, 20))))
+			if !f.omitServerCaps {
+				signed1.Children = append(signed1.Children, value(primitive(6), serverCaps))
+			}
+			reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), nil)
+			reply["crlList"] = children(constructed(2))
+		}
+		// subjectAltName with registeredID 1.2.3, signed and checked by the card.
+		extension := children(sequence, value(bertlv.Universal.Primitive(6), []byte{0x55, 0x1d, 0x11}), value(bertlv.Universal.Primitive(4), []byte{0x30, 4, 0x88, 2, 42, 3}))
+		aki := append([]byte{0x30, 22, 0x80, 20}, make([]byte, 20)...)
+		authority := children(sequence, value(bertlv.Universal.Primitive(6), []byte{0x55, 0x1d, 0x23}), value(bertlv.Universal.Primitive(4), aki))
+		reply["serverCertificate"] = children(sequence, children(sequence, children(constructed(3), children(sequence, extension, authority))))
 	case "authenticateClient":
+		if f.emptyAuthReply {
+			break
+		}
 		if f.cascade && req.URL.Host != "dp.example" {
 			next, id := "alt.example", "ALT"
 			if req.URL.Host == "alt.example" {
 				next, id = "dp.example", "DOWNLOAD"
 			}
-			reply["eventEntries"] = []sgp22.EventEntry{{EventID: id, Address: next}}
+			eventType := f.eventType
+			if eventType == 0 {
+				eventType = 1
+			}
+			record := children(sequence, value(bertlv.Universal.Primitive(12), []byte(id)), value(bertlv.Universal.Primitive(12), []byte(next)), value(bertlv.Universal.Primitive(2), []byte{eventType}))
+			if f.unsignedEvent {
+				reply["eventEntries"] = []sgp22v3.EventEntry{{EventID: id, Address: next}}
+				break
+			}
+			eventTx := byte(1)
+			if f.eventTxMismatch {
+				eventTx = 2
+			}
+			reply["smdsSigned2"] = children(sequence, value(primitive(0), []byte{eventTx}), children(constructed(0), children(constructed(1), record)))
+			reply["smdsSignature2"] = signature()
 			break
 		}
 		reply["smdpSigned2"] = children(sequence, value(primitive(0), []byte{1}), value(bertlv.Universal.Primitive(1), []byte{0}))
+		if f.rpmAfterInstall {
+			signed := reply["smdpSigned2"].(*bertlv.TLV)
+			signed.Children = append(signed.Children, value(bertlv.Universal.Primitive(5), nil))
+		}
 		reply["smdpSignature2"] = signature()
 		reply["smdpCertificate"] = children(sequence)
 		reply["profileMetadata"] = f.metadata
@@ -167,6 +274,7 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		reply["boundProfilePackage"] = f.packageForCard()
 	case "cancelSession":
+		f.cancelReports++
 	case "handleNotification":
 		f.notifications++
 		status = f.ack
@@ -190,7 +298,7 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	return &http.Response{StatusCode: status, Body: io.NopCloser(&body)}, nil
+	return &http.Response{Header: http.Header{"X-Admin-Protocol": {"gsma/rsp/v2.1.0"}, "Content-Type": {"application/json;charset=UTF-8"}}, StatusCode: status, Body: io.NopCloser(&body)}, nil
 }
 
 func (f *downloadFixture) client() *Client {
@@ -198,13 +306,13 @@ func (f *downloadFixture) client() *Client {
 }
 
 func (f *downloadFixture) options() *DownloadOptions {
-	return &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}, GetConfirmationCode: func(context.Context) (string, error) { return "1234", nil }}
+	return &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}, Confirm: func(context.Context, *sgp22v3.ProfileInfo, bool) error { return nil }, GetConfirmationCode: func(context.Context) (string, error) { return "1234", nil }}
 }
 
-func (f *downloadFixture) download() (*sgp22.LoadBoundProfilePackageResponse, error) {
+func (f *downloadFixture) download() (*sgp22v3.LoadBoundProfilePackageResponse, error) {
 	opts := f.options()
 	if f.confirmErr != nil {
-		opts.Confirm = func(context.Context, *sgp22.ProfileInfo, bool) error { return f.confirmErr }
+		opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, bool) error { return f.confirmErr }
 	}
 	return f.client().DownloadProfile(context.Background(), &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}, ConfirmationCodeRequired: true}, opts)
 }
@@ -240,6 +348,7 @@ func TestDownloadStopsBeforeInstallation(t *testing.T) {
 	}{
 		{"reject", func(f *downloadFixture) { f.confirmErr = ErrRejected }, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonEndUserRejection}},
 		{"postpone", func(f *downloadFixture) { f.confirmErr = ErrPostponed }, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonPostponed}},
+		{"proxy configuration added after consent", func(f *downloadFixture) { f.addBoundProxy = true }, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonMetadataMismatch}},
 		{"changed policy", func(f *downloadFixture) { f.changePolicy = true }, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonPPRNotAllowed}},
 		{"card declined preparation", func(f *downloadFixture) { f.cardPrepareFails = true }, nil},
 		{"BPP transaction mismatch", func(f *downloadFixture) { f.bppIDMismatch = true }, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonUndefined}},
@@ -286,7 +395,7 @@ func TestDownloadRetainsConfirmedServer(t *testing.T) {
 	f := newDownloadFixture(t)
 	code := ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}}
 	opts := f.options()
-	opts.Confirm = func(context.Context, *sgp22.ProfileInfo, bool) error {
+	opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, bool) error {
 		code.SMDP.Host = "next.example"
 		return nil
 	}
@@ -300,12 +409,8 @@ func TestDownloadWithoutInteractionHooks(t *testing.T) {
 		f := newDownloadFixture(t)
 		code := &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}, ConfirmationCodeRequired: required}
 		result, err := f.client().DownloadProfile(t.Context(), code, &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}})
-		if required {
-			if err == nil || result != nil || f.requestedBPP || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonPostponed}) {
-				t.Fatalf("required operator code: result=%v err=%v", result, err)
-			}
-		} else if err != nil || result == nil {
-			t.Fatalf("download without operator code: result=%v err=%v", result, err)
+		if err == nil || result != nil || f.requestedBPP || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonPostponed}) {
+			t.Fatalf("missing confirmation: result=%v err=%v", result, err)
 		}
 	}
 }
@@ -315,7 +420,7 @@ func TestConfirmUsesCallerContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	opts := f.options()
-	opts.Confirm = func(hookCtx context.Context, _ *sgp22.ProfileInfo, _ bool) error {
+	opts.Confirm = func(hookCtx context.Context, _ *sgp22v3.ProfileInfo, _ bool) error {
 		if _, ok := hookCtx.Deadline(); ok {
 			t.Fatal("unexpected library-imposed deadline")
 		}
@@ -367,7 +472,7 @@ func TestProcessEventOnProgressCancellation(t *testing.T) {
 	defer cancel()
 	opts := f.options()
 	opts.OnProgress = func(DownloadStage) { cancel() }
-	_, _, err := f.client().ProcessEvent(ctx, sgp22.EventEntry{Address: "dp.example", EventID: "event"}, opts)
+	_, _, err := f.client().ProcessEvent(ctx, sgp22v3.EventEntry{Address: "dp.example", EventID: "event"}, opts)
 	if !errors.Is(err, context.Canceled) || f.challenges != 0 {
 		t.Fatalf("err=%v challenges=%d", err, f.challenges)
 	}
@@ -376,9 +481,112 @@ func TestProcessEventOnProgressCancellation(t *testing.T) {
 func TestPrepareDownloadTransactionMismatch(t *testing.T) {
 	f := newDownloadFixture(t)
 	f.bppIDMismatch = true
-	request := &sgp22.PrepareDownloadRequest{TransactionID: []byte{1}}
+	request := &sgp22v3.PrepareDownloadRequest{TransactionID: []byte{1}}
 	pkg, err := f.client().PrepareDownload(&url.URL{Scheme: "https", Host: "dp.example"}, request)
 	if pkg != nil || !errors.Is(err, errBPPTransactionMismatch) {
 		t.Fatalf("pkg=%v err=%v", pkg, err)
+	}
+}
+
+func TestDiscoveryRejectsInvalidProof(t *testing.T) {
+	for _, tc := range []string{"card rejects signature", "signed transaction mismatch", "unsigned event list"} {
+		t.Run(tc, func(t *testing.T) {
+			f := newDownloadFixture(t)
+			f.cascade = true
+			switch tc {
+			case "card rejects signature":
+				f.signatureError = true
+			case "signed transaction mismatch":
+				f.eventTxMismatch = true
+			case "unsigned event list":
+				f.unsignedEvent = true
+			}
+			events, err := f.client().Discovery(t.Context(), &url.URL{Scheme: "https", Host: "root.example"}, f.options().Device, "")
+			if err == nil || events != nil || f.requestedBPP {
+				t.Fatalf("events=%v err=%v", events, err)
+			}
+			if !f.signatureError && !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22v3.CancelSessionReasonSessionAborted}) {
+				t.Fatalf("cancel reasons: %v", f.cancellations)
+			}
+		})
+	}
+}
+
+func TestDownloadFromCardDefault(t *testing.T) {
+	f := newDownloadFixture(t)
+	result, err := f.client().DownloadProfile(t.Context(), nil, f.options())
+	if err != nil || result == nil || !slices.Equal(f.matchingSources, []uint64{0}) || !slices.Equal(f.matchingIDs, []string{""}) {
+		t.Fatalf("result=%v err=%v source=%v matching=%v", result, err, f.matchingSources, f.matchingIDs)
+	}
+	f = newDownloadFixture(t)
+	f.defaultAllowedCI = bytes.Repeat([]byte{1}, 20)
+	if _, err := f.client().DownloadProfile(t.Context(), nil, f.options()); err == nil || f.challenges != 0 {
+		t.Fatal("contacted default SM-DP+ without a matching card verification key")
+	}
+}
+
+func TestDiscoveryRequiresNegotiatedSigning(t *testing.T) {
+	f := newDownloadFixture(t)
+	f.cascade, f.lacksEventSigning = true, true
+	events, err := f.client().Discovery(t.Context(), &url.URL{Scheme: "https", Host: "root.example"}, f.options().Device, "")
+	if err == nil || events != nil || len(f.cancellations) != 1 {
+		t.Fatalf("events=%v err=%v cancellations=%v", events, err, f.cancellations)
+	}
+}
+
+func TestSessionAbortedNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		serverCaps []byte
+		reports    int
+	}{
+		{"server supports reporting", []byte{3, 0xc8}, 1},
+		{"server omits capability", []byte{6, 0xc0}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDownloadFixture(t)
+			f.serverCapabilities, f.emptyAuthReply = tc.serverCaps, true
+			_, err := f.download()
+			if err == nil || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22v3.CancelSessionReasonSessionAborted}) || f.cancelReports != tc.reports || f.initRequests != 1 {
+				t.Fatalf("err=%v cancels=%v reports=%d initiations=%d", err, f.cancellations, f.cancelReports, f.initRequests)
+			}
+		})
+	}
+}
+
+func TestDownloadAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		serverCaps []byte
+		addCardBit byte
+		enterprise bool
+		want       sgp22.CancelSessionReason
+	}{
+		{"empty name with support", []byte{4, 0xd0}, 0x08, false, sgp22v3.CancelSessionReasonEmptyProfileOrSPName},
+		{"empty name without server support", []byte{6, 0xc0}, 0x08, false, sgp22.CancelSessionReasonUndefined},
+		{"empty name without card support", []byte{4, 0xd0}, 0, false, sgp22.CancelSessionReasonUndefined},
+		{"enterprise profile on unsupported card", nil, 0, true, sgp22v3.CancelSessionReasonEnterpriseProfilesNotSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDownloadFixture(t)
+			var info bertlv.TLV
+			if err := info.UnmarshalBinary(f.info1); err != nil {
+				t.Fatal(err)
+			}
+			info.First(primitive(8)).Value[3] |= tc.addCardBit
+			var err error
+			if f.info1, err = info.Bytes(); err != nil {
+				t.Fatal(err)
+			}
+			f.serverCapabilities = tc.serverCaps
+			if tc.enterprise {
+				f.metadata.Children = append(f.metadata.Children, children(constructed(29), value(primitive(0), []byte("Enterprise"))))
+			} else {
+				f.metadata.First(sgp22.TagProfileName).Value = nil
+			}
+			if _, err := f.download(); err == nil || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{tc.want}) || f.cancelReports != 1 || f.requestedBPP {
+				t.Fatalf("err=%v cancels=%v reports=%d BPP=%v", err, f.cancellations, f.cancelReports, f.requestedBPP)
+			}
+		})
 	}
 }

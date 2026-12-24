@@ -8,12 +8,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func TestDownloadPastePreservesOperatorRequirements(t *testing.T) {
 	f := installFlow{}
-	const qr = "LPA:1$download.example$ORDER-1$1.2.3$1"
+	const qr = "LPA:1$download.example$ORDER-1$1.2.3$1$A14D8-971"
 	f.form.paste(qr, &f.status)
 	if !f.form.submit(&f) || f.activation != qr || f.host != "download.example" {
 		t.Fatalf("lost activation parameters: %+v", f)
@@ -52,12 +52,12 @@ type missingOrderCard struct {
 	activations []string
 }
 
-func (c *missingOrderCard) Download(ctx context.Context, activation string, o *lpa.DownloadOptions) (app.InstallResult, error) {
+func (c *missingOrderCard) Download(ctx context.Context, activation string, o *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
 	c.activations = append(c.activations, activation)
 	if len(c.activations) == 1 {
 		return app.InstallResult{}, &sgp22.ServerError{Status: "Failed", Details: &sgp22.StatusCodeData{SubjectCode: "8.2.6", ReasonCode: "3.8"}}
 	}
-	return c.installTestCard.Download(ctx, activation, o)
+	return c.installTestCard.Download(ctx, activation, o, rpm)
 }
 
 func TestMissingMatchingIDAndPrefilledConfirmation(t *testing.T) {

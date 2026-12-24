@@ -1,8 +1,10 @@
 # eUICC Go
 
-`euicc-go` is a Go library for managing eSIM profiles with the GSMA SGP.22 v2.x protocols.
+`euicc-go` is a Go library for managing eSIM profiles with the GSMA SGP.22 consumer RSP protocols.
+
+The LPA and CLI use one profile download flow for v2.5 and v3.1 cards. The LPA reads EUICCInfo2 when a legacy card omits its capabilities from EUICCInfo1. It selects extensions using the card capabilities and the signed server context. IMEI encoding follows the LPA edition (v3.1) for both card versions. Authentication errors end the attempt. RPM, device change and recovery require a v3 session and the corresponding card capabilities.
 Use the Local Profile Assistant (`lpa`) to read a card, download and manage profiles,
-discover pending downloads through SM-DS, and deliver notifications to an SM-DP+.
+discover signed SM-DS events, execute remote profile management commands, and transfer or recover eligible profiles.
 
 ## Terminal tool
 
@@ -93,9 +95,9 @@ card, including `Close`. The modem or terminal handles proactive commands and RE
 | Read the RSP version and CI key identifiers in card preference order | `client.EUICCInfo1()` |
 | Read firmware, memory and card capabilities | `client.EUICCInfo2()` |
 | Read the eUICC challenge | `client.EUICCChallenge()` |
-| Read configured server addresses or set the default SM-DP+ | `client.EUICCConfiguredAddresses()`, `client.SetDefaultDPAddress(host)` |
+| Read configured server addresses or set the default SM-DP+ | `client.EUICCConfiguredAddresses()`, `client.SetDefaultDPAddress(host, allowedCIKeyID)` |
 | List or filter installed profiles | `client.ListProfile(criterion, tags)` accepts `nil`, ICCID, ISD-P AID, or profile class |
-| Get one profile's details | `client.ProfileDetails(iccid)` requests all 14 SGP.22 v2.5 profile-list fields |
+| Get one profile's details | `client.ProfileDetails(iccid)` requests profile metadata, the enabled eSIM port and device change configuration |
 | Enable, disable, or rename | `client.EnableProfile(id, refresh)`, `client.DisableProfile(id, refresh)`, `client.SetNickname(iccid, name)` |
 
 Use `sgp22.NewICCID` to parse a printed ICCID. `ProfileDetails` returns
@@ -124,13 +126,20 @@ if err := ac.UnmarshalText([]byte(activationCode)); err != nil {
 }
 return client.DownloadProfile(ctx, &ac, &lpa.DownloadOptions{
 	Device:              lpa.DeviceInfo{TAC: tac},
+	Confirm:             confirmProfile,
 	GetConfirmationCode: readOperatorCode,
 })
 ```
 
-- `Confirm(ctx, profile, strong)` is optional. Omit it or return `nil` to continue. Applications can inspect the profile and the RAT consent flag and return `lpa.ErrRejected` or `lpa.ErrPostponed` to cancel the protocol session. The application sets its own interaction deadlines.
+- `Confirm(ctx, profile, strong)` must obtain user consent and return `nil` to continue. Applications can inspect the profile and the RAT consent flag and return `lpa.ErrRejected` or `lpa.ErrPostponed` to cancel the protocol session. The application sets its own interaction deadlines.
 - `GetConfirmationCode(ctx)` supplies the operator credential only when required.
-- `OnProgress` reports download stages. Query the root SM-DS with `client.Discovery(ctx, rootURL, device, "")`. Pass a selected entry from the returned slice to `client.ProcessEvent(ctx, *entries[i], opts)`. An SM-DS returns further entries, and an SM-DP+ returns the installation result.
+- `OnProgress` reports download stages. Query the root SM-DS with `client.Discovery(ctx, rootURL, device, "")`. Pass a selected entry from the returned slice to `client.ProcessEvent(ctx, *entries[i], opts)`. An SM-DS returns further entries, and an SM-DP+ returns the installation result. Use `ProcessManagementEvent(ctx, *entries[i], opts, rpmOpts)` when handling RPM events as well.
+
+Pass a nil activation code to download from the default SM-DP+ configured on the card. For multi-port cards use `SwitchProfile` with `SwitchOptions` and a channel configured for the same MEP mode and command port.
+
+Use `DownloadProfileWithRPM` or `RecoverProfileWithRPM` to process pending RPM packages after a successful installation. The result retains the installation receipt if the user declines the subsequent RPM package. A nil activation code selects the card’s default SM-DP+ for `RunRPM`.
+
+Use `PollProfile` to check the polling address configured for a specific ICCID, or `RunRPM` for a default or explicit SM-DP+. Pass a consent callback to review the commands in each package. Its results include the command outcomes reported by the card. Use `TransferProfile` on the source device to obtain an activation code for the destination device. Supply a durable `TransferHandoffStore` on the source device. The terminal uses it to resume delivery after a deletion notification fails. Online transfers also need a `RecoveryStore` for recovery on the original eUICC when the operator permits it.
 
 ### Installation results and notifications
 
@@ -157,25 +166,20 @@ its subject code, reason code, subject identifier, and message.
 ## API and transport reference
 
 - [lpa](lpa) provides the client and workflow options. Defaults include the GSMA
-  ISD-R AID, an MSS of 255, admin protocol version `2.5.0`, a 30-second HTTP
-  timeout, and `slog.Default()`. `AdminProtocolVersion` accepts a leading `v`.
-- [v2](v2) (Go package `sgp22`) provides protocol types, BPP segmentation,
-  `InvokeAPDU`, and `InvokeHTTP`. To decode an installation result directly, use
-  `LoadBoundProfilePackageResponse.UnmarshalBinary` for bytes or `UnmarshalBERTLV`
-  for a TLV, then call `Valid()`.
+  ISD-R AID, an MSS of 255, a 30-second HTTP timeout and `slog.Default()`. HTTP requests use `X-Admin-Protocol: gsma/rsp/v2.1.0`.
+- [sgp22](sgp22) contains the shared protocol types, APDU and HTTP invocation, BPP segmentation, and policy and error handling.
+- [sgp22/v3](sgp22/v3) implements the SGP.22 v3.1 messages used by the LPA. [sgp22/v2](sgp22/v2) implements the v2.5 messages. Use the versioned package for fields and encodings that depend on the protocol edition. All three packages belong to the root Go module.
 - [driver](driver) defines the channel and transmitter interfaces.
   [driver/iso7816](driver/iso7816) adapts raw APDU transports.
   [bertlv](bertlv/README.md) provides standalone BER-TLV parsing and encoding.
-- [http](http) carries RSP JSON over HTTPS. The default transport uses TLS 1.2
-  with ECDHE-ECDSA and AES-128-GCM, production CI roots, and current issuer-signed
-  CRLs. For a test environment, set `lpa.Options.RootCAs` to the pool returned by
+- [http](http) carries RSP JSON over HTTPS. The default transport allows TLS 1.2 and 1.3 and uses the system and production CI trust roots. For a test environment, set `lpa.Options.RootCAs` to the pool returned by
   `rootci.TestRootCAs()`. Debug logs include APDU lengths, instructions, status words,
   HTTP hosts, and status codes. See [http/rootci](http/rootci).
 
 ### Migrating existing callers
 
 - **Card information.** `EUICCInfo1()` and `EUICCInfo2()` return typed fields such as
-  `SVN`. Info2 also exposes `Resources.FreeNonVolatileBytes`. Both carry the BF20 or
+  `LowestSVN`, optional `HighestSVN`, and the v3 signing key IDs. Info2 also exposes `Resources.FreeNonVolatileBytes`. Both carry the BF20 or
   BF22 payload in `ResponseData`. For byte-exact forwarding, custom transmitters
   can pass the received bytes to `sgp22.ResponseAPDUUnmarshaler`. A transmitter
   that supplies a TLV tree gets the re-encoded bytes.
@@ -196,8 +200,8 @@ go test ./...
 (cd cmd/euicc && go test ./...)
 ```
 
-To test edits to both modules together, run `go work init . ./cmd/euicc` in a fresh checkout before running these commands.
+The checked-in Go workspace builds the CLI against the library in this checkout. For a standalone CLI release, publish the library revision first and pin it in `cmd/euicc/go.mod`.
 
-Protocol references include [GSMA SGP.22 v2.5](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/05/SGP.22-v2.5.docx),
+Protocol references include [GSMA SGP.22 v3.1](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/12/SGP.22-v3.1.docx), [GSMA SGP.22 v2.5](https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2023/05/SGP.22-v2.5.docx),
 [Infineon LPA message definitions](https://github.com/CursedHardware/infineon-lpa-mirror/tree/4.0.3/messages/src/main/java/com/gsma/sgp/messages/rspdefinitions),
 and [asn1bean](https://github.com/beanit/asn1bean). Licensed under the [MIT License](LICENSE).

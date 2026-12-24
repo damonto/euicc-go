@@ -44,6 +44,11 @@ func (f *downloadForm) activationCode() (string, error) {
 		MatchingID: strings.TrimSpace(f.matching),
 	}
 	if f.payload != nil && strings.EqualFold(f.payload.SMDP.Host, ac.SMDP.Host) {
+		if f.payload.MatchingID == ac.MatchingID {
+			encoded, err := f.payload.MarshalText()
+			return string(encoded), err
+		}
+		ac.CIIndicator = f.payload.CIIndicator
 		ac.OID = f.payload.OID
 		ac.ConfirmationCodeRequired = f.payload.ConfirmationCodeRequired
 	}
@@ -98,6 +103,10 @@ func (f *downloadForm) submit(flow *installFlow) bool {
 			break
 		}
 	}
+	if flow.rpm && f.host == "" && f.matching == "" && f.confirmation == "" {
+		flow.host, flow.activation = "", ""
+		return true
+	}
 	if f.host == "" {
 		flow.status = "Enter the SM-DP+ hostname."
 		f.focus = hostField
@@ -116,9 +125,15 @@ func (m *model) downloadFields(width, height int) []string {
 	f := m.install
 	labels := [downloadFieldCount]string{"SM-DP+ address", "Activation Code (matching ID)", "Confirmation Code (optional)"}
 	placeholders := [downloadFieldCount]string{"smdp.example.com", "Operator token or full LPA code", "Ask during download if needed"}
+	if f.rpm {
+		placeholders[hostField] = "Leave empty to use the configured SM-DP+"
+	}
 	var rows []string
 	compact := height < 2*downloadFieldCount+2
 	for i, value := range [...]string{f.form.host, f.form.matching, f.form.confirmation} {
+		if f.rpm && i == confirmationField {
+			break
+		}
 		if value != "" && (i != hostField || strings.Contains(value, "$") || strings.HasPrefix(value, "LPA:")) {
 			value = strings.Repeat("•", min(width, utf8.RuneCountInString(value)))
 		}

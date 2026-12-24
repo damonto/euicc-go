@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/damonto/euicc-go/driver"
 	"github.com/damonto/euicc-go/driver/ccid"
+	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/driver/qcom"
 	"github.com/damonto/euicc-go/lpa"
 	wwanccid "github.com/damonto/wwan-go/ccid"
@@ -31,7 +33,38 @@ func (d Device) DisplayName() string {
 
 type Target struct {
 	Device
-	Slot int
+	Slot    int
+	MEP     iso7816.MEPMode
+	Port    *uint8
+	RootCAs *x509.CertPool
+}
+
+// WithPort configures the terminal's requested MEP mode and profile port.
+// A2 always lets the card choose the target port.
+func (t Target) WithPort(mode string, port int) (Target, error) {
+	if mode == "" && port == -1 {
+		return t, nil
+	}
+	if t.Driver != "ccid" {
+		return Target{}, fmt.Errorf("%w: MEP requires PC/SC transport", iso7816.ErrPortUnavailable)
+	}
+	switch mode {
+	case "a1":
+		t.MEP = iso7816.MEPA1
+	case "a2":
+		t.MEP = iso7816.MEPA2
+	case "b":
+		t.MEP = iso7816.MEPB
+	default:
+		return Target{}, fmt.Errorf("%w: select --mep a1, a2 or b", iso7816.ErrPortUnavailable)
+	}
+	if port < -1 || port > 31 || (t.MEP == iso7816.MEPA1 && port == 0) || (t.MEP == iso7816.MEPA2 && port != -1) {
+		return Target{}, fmt.Errorf("%w: invalid profile port for MEP-%s", iso7816.ErrPortUnavailable, mode)
+	}
+	if port >= 0 {
+		t.Port = new(uint8(port))
+	}
+	return t, nil
 }
 
 type Backend interface {
@@ -141,22 +174,31 @@ func (d Device) Target(slot int) (Target, error) {
 }
 
 func (Hardware) Open(target Target) (Session, error) {
-	target, err := target.Device.Target(target.Slot)
+	verified, err := target.Device.Target(target.Slot)
 	if err != nil {
 		return nil, err
 	}
+	target.Slot = verified.Slot
 	var ch driver.SmartCardChannel
 	if target.Driver == "ccid" {
-		ch = ccid.NewWithReader(target.Device.Device)
+		options := []iso7816.Option{iso7816.WithMEP(iso7816.SEP, 0, 0)}
+		if target.MEP != iso7816.SEP {
+			var commandPort byte
+			if target.MEP == iso7816.MEPB && target.Port != nil {
+				commandPort = *target.Port
+			}
+			options = append(options, iso7816.WithMEP(target.MEP, 31, commandPort))
+		}
+		ch = ccid.NewWithReader(target.Device.Device, options...)
 	} else {
 		ch, err = qcom.NewQMI(qcom.WithAutoDetect(target.Device.Device), qcom.WithSlot(uint8(target.Slot)))
 		if err != nil {
 			return nil, err
 		}
 	}
-	client, err := lpa.New(&lpa.Options{Channel: ch})
+	client, err := lpa.New(&lpa.Options{Channel: ch, RootCAs: target.RootCAs})
 	if err != nil {
 		return nil, fmt.Errorf("open %s device %q: %w", target.Driver, target.Device.Device, err)
 	}
-	return &cardSession{client: client}, nil
+	return &cardSession{client: client, target: target}, nil
 }

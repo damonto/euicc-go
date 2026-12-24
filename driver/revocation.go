@@ -18,9 +18,10 @@ import (
 
 // Cache only verified full CRLs, scoped to their signing issuer and distribution point.
 type revocationChecker struct {
-	client *http.Client
-	mu     sync.Mutex
-	lists  map[string]*x509.RevocationList
+	esimRoots *x509.CertPool
+	client    *http.Client
+	mu        sync.Mutex
+	lists     map[string]*x509.RevocationList
 }
 
 func newRevocationChecker() *revocationChecker {
@@ -46,12 +47,17 @@ func (c *revocationChecker) verifyChain(chain []*x509.Certificate) error {
 	if len(chain) < 2 {
 		return errors.New("expected an issued RSP server certificate")
 	}
+	esim := true
+	if c.esimRoots != nil {
+		_, err := chain[len(chain)-1].Verify(x509.VerifyOptions{Roots: c.esimRoots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+		esim = err == nil
+	}
 	for i, cert := range chain[:len(chain)-1] {
 		issuer := chain[i+1]
-		if len(cert.SubjectKeyId) == 0 || len(issuer.SubjectKeyId) == 0 || !bytes.Equal(cert.AuthorityKeyId, issuer.SubjectKeyId) {
+		if esim && (len(cert.SubjectKeyId) == 0 || len(issuer.SubjectKeyId) == 0 || !bytes.Equal(cert.AuthorityKeyId, issuer.SubjectKeyId)) {
 			return errors.New("RSP certificate key identifiers do not match")
 		}
-		if i == 0 && (!criticalExtension(cert, "2.5.29.15") || !criticalExtension(cert, "2.5.29.37")) {
+		if esim && i == 0 && (!criticalExtension(cert, "2.5.29.15") || !criticalExtension(cert, "2.5.29.37")) {
 			return errors.New("missing critical TLS key usage extensions")
 		}
 		list, err := c.currentList(cert, issuer)

@@ -9,7 +9,8 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	rsphttp "github.com/damonto/euicc-go/http"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type queueFixture struct {
@@ -23,7 +24,7 @@ func queuedNotification(host string, seq byte) *bertlv.TLV {
 }
 func (q *queueFixture) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
 	switch req := request.(type) {
-	case *sgp22.RetrieveNotificationsListRequest:
+	case *sgp22v3.RetrieveNotificationsListRequest:
 		list := children(constructed(0), queuedNotification("b.example", 4), queuedNotification("a.example", 3), queuedNotification("a.example", 1), queuedNotification("a.example", 2))
 		return response.UnmarshalBERTLV(children(constructed(43), list))
 	case *sgp22.NotificationSentRequest:
@@ -39,7 +40,7 @@ func (q *queueFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
 		return nil, err
 	}
-	var item sgp22.PendingNotification
+	var item sgp22v3.PendingNotification
 	if err := item.UnmarshalBERTLV(request.PendingNotification); err != nil {
 		return nil, err
 	}
@@ -49,7 +50,7 @@ func (q *queueFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	if seq == 2 {
 		status = http.StatusServiceUnavailable
 	}
-	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+	return &http.Response{Header: http.Header{"X-Admin-Protocol": {"gsma/rsp/v2.1.0"}, "Content-Type": {"application/json;charset=UTF-8"}}, StatusCode: status, Body: http.NoBody}, nil
 }
 
 func TestSendNotificationsContinuesOtherRecipients(t *testing.T) {
@@ -64,7 +65,7 @@ func TestSendNotificationsContinuesOtherRecipients(t *testing.T) {
 func TestInstallationDeliveryLeavesOtherRecordsQueued(t *testing.T) {
 	q := new(queueFixture)
 	client := Client{APDU: q, HTTP: &rsphttp.Client{Client: &http.Client{Transport: q}}}
-	var result sgp22.PendingNotification
+	var result sgp22v3.PendingNotification
 	if err := result.UnmarshalBERTLV(queuedNotification("a.example", 2)); err != nil {
 		t.Fatal(err)
 	}

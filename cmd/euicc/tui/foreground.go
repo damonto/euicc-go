@@ -104,6 +104,7 @@ func (r cardOpened) apply(m *model, err error) tea.Cmd {
 }
 
 type profileChanged struct {
+	port     *byte
 	snapshot profileSnapshot
 	writeErr error
 }
@@ -117,6 +118,9 @@ func (r profileChanged) apply(m *model, readErr error) tea.Cmd {
 			m.notice = r.writeErr.Error()
 		} else {
 			m.notice = "Change applied."
+			if r.port != nil {
+				m.notice = "Change applied on eSIM port " + strconv.Itoa(int(*r.port)) + "."
+			}
 		}
 	}
 	r.snapshot.show(m, readErr)

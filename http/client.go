@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
+const adminProtocol = "gsma/rsp/v2.1.0"
+
 type Client struct {
-	ctx                  context.Context
-	Client               *http.Client
-	AdminProtocolVersion string
+	ctx    context.Context
+	Client *http.Client
 }
 
 func (c *Client) NewRequest(u *url.URL, request any) (*http.Request, error) {
@@ -52,6 +55,9 @@ func (c *Client) SendRequest(u *url.URL, request, response any) (err error) {
 	if httpResponse.StatusCode != want {
 		return fmt.Errorf("unexpected HTTP status %d (expected %d)", httpResponse.StatusCode, want)
 	}
+	if httpResponse.Header.Get("X-Admin-Protocol") != adminProtocol {
+		return errors.New("missing or invalid RSP admin protocol header")
+	}
 	if want == http.StatusNoContent {
 		var b [1]byte
 		_, err := io.ReadFull(httpResponse.Body, b[:])
@@ -59,6 +65,10 @@ func (c *Client) SendRequest(u *url.URL, request, response any) (err error) {
 			return nil
 		}
 		return errors.New("notification acknowledgement must be empty")
+	}
+	contentType, params, err := mime.ParseMediaType(httpResponse.Header.Get("Content-Type"))
+	if err != nil || contentType != "application/json" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "UTF-8")) {
+		return errors.New("expected UTF-8 application/json response")
 	}
 	decoder := json.NewDecoder(httpResponse.Body)
 	if err := decoder.Decode(response); err != nil {
@@ -72,9 +82,9 @@ func (c *Client) SendRequest(u *url.URL, request, response any) (err error) {
 
 func (c *Client) Header() http.Header {
 	return http.Header{
-		"Content-Type":     {"application/json"},
+		"Content-Type":     {"application/json;charset=UTF-8"},
 		"User-Agent":       {"gsma-rsp-lpad"},
-		"X-Admin-Protocol": {fmt.Sprintf("gsma/rsp/v%s", c.AdminProtocolVersion)},
+		"X-Admin-Protocol": {adminProtocol},
 	}
 }
 

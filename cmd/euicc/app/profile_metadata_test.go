@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 func TestProfileMetadataPreservesReportedFields(t *testing.T) {
 	value, children := bertlv.NewValue, bertlv.NewChildren
 	tag := bertlv.ContextSpecific.Primitive
-	p := new(sgp22.ProfileInfo)
+	p := new(sgp22v3.ProfileInfo)
 	if err := p.UnmarshalBERTLV(children(p.Tag(),
 		children(sgp22.TagProfileOwner, value(tag(0), []byte{0x13, 0xf0, 0x62}), value(tag(1), nil)),
 		value(sgp22.TagProfilePolicyRules, []byte{0x05, 0}),

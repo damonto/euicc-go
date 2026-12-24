@@ -42,3 +42,15 @@ func TestRootCAs() (*x509.CertPool, error) {
 	}
 	return testRoots.Clone(), nil
 }
+
+// TLSRootCAs includes both trust-anchor families permitted on ES9+ and ES11.
+func TLSRootCAs() (*x509.CertPool, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !pool.AppendCertsFromPEM(bundle) {
+		return nil, errors.New("invalid production CI root bundle")
+	}
+	return pool, nil
+}

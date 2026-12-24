@@ -43,6 +43,7 @@ func TestDownloadArguments(t *testing.T) {
 		args                       []string
 		wantCode, wantConfirmation string
 	}{
+		{[]string{"--default", "--confirmation-code", "0012"}, "", "0012"},
 		{[]string{"--smdp", "dp.example"}, "LPA:1$dp.example$", ""},
 		{[]string{"--smdp", "dp.example", "--activation-code", "TOKEN", "--confirmation-code", "0012"}, "LPA:1$dp.example$TOKEN", "0012"},
 		{[]string{"--activation-code", full}, full, ""},
@@ -61,5 +62,50 @@ func TestDownloadArguments(t *testing.T) {
 		if _, err := parse(append(base, args...)); err == nil {
 			t.Errorf("parse(%q) succeeded", args)
 		}
+	}
+}
+
+func TestRPMDefaultArguments(t *testing.T) {
+	base := []string{"--identity", "12345678", "rpm", "run", "--default"}
+	if c, err := parse(base); err != nil || c.activationCode != "" {
+		t.Fatalf("RPM default selection: %+v, %v", c, err)
+	}
+	for _, extra := range [][]string{{"--activation-code", "TOKEN"}, {"--smdp", "dp.example"}, {"--confirmation-code", "1234"}} {
+		if _, err := parse(append(base, extra...)); err == nil {
+			t.Errorf("accepted incompatible flags %v", extra)
+		}
+	}
+}
+
+func TestProfileUpdateRequiresICCIDAndDevice(t *testing.T) {
+	id := "8944476500001224158"
+	c, err := parse([]string{"--identity", "12345678", "profile", "update", id})
+	if err != nil || c.iccid != id || c.info.TAC != "12345678" {
+		t.Fatalf("command = %+v, error=%v", c, err)
+	}
+	for _, args := range [][]string{{"profile", "update", id}, {"--identity", "12345678", "profile", "update", "invalid"}} {
+		if _, err := parse(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestDeviceTestMode(t *testing.T) {
+	for _, args := range [][]string{
+		{"card", "reset", "--test-profiles"},
+		{"card", "reset", "--operational", "--test-profiles"},
+		{"--test-mode", "profile", "list"},
+	} {
+		if _, err := parse(args); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	c, err := parse([]string{"--test-mode", "card", "reset", "--test-profiles"})
+	if err != nil || !c.reset.DeleteFieldLoadedTestProfiles {
+		t.Fatalf("test profile reset: %+v, %v", c, err)
+	}
+	c, err = parse([]string{"--test-mode", "--identity", "12345678", "profile", "download", "--default"})
+	if err != nil || !c.info.TestMode {
+		t.Fatalf("test mode in device info: %+v, %v", c.info, err)
 	}
 }

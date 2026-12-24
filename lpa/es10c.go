@@ -7,7 +7,8 @@ import (
 	"slices"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // ListProfile returns a list of profiles that match the search criteria.
@@ -19,8 +20,8 @@ import (
 // - [sgp22.ISDPAID]: The ISD-P AID of the profile.
 // - [sgp22.ProfileClass]: The profile class of the profile.
 //
-// See https://aka.pw/sgp22/v2.5#page=199 (Section 5.7.15, ES10c.GetProfilesInfo)
-func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
+// See SGP.22 v3.1 §5.7.15, ES10c.GetProfilesInfo.
+func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22v3.ProfileInfo, error) {
 	var criterion *bertlv.TLV
 	var err error
 	switch v := searchCriteria.(type) {
@@ -36,8 +37,8 @@ func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.Pr
 	return c.listProfiles(criterion, tags)
 }
 
-func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
-	request := sgp22.ProfileInfoListRequest{SearchCriteria: criterion}
+func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp22v3.ProfileInfo, error) {
+	request := sgp22v3.ProfileInfoListRequest{SearchCriteria: criterion}
 	request.Tags = slices.Concat([]bertlv.Tag{
 		sgp22.TagICCID,
 		sgp22.TagISDPAID,
@@ -64,7 +65,7 @@ func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp2
 // - [sgp22.ICCID]: The ICCID of the profile.
 // - [sgp22.ISDPAID]: The ISD-P AID of the profile.
 //
-// See https://aka.pw/sgp22/v2.5#page=201 (Section 5.7.16, ES10c.EnableProfile)
+// See SGP.22 v3.1 §5.7.16, ES10c.EnableProfile.
 func (c *Client) EnableProfile(identifier any, refresh bool) error {
 	return c.setProfile(sgp22.EnableProfile, identifier, refresh)
 }
@@ -76,7 +77,7 @@ func (c *Client) EnableProfile(identifier any, refresh bool) error {
 // - [sgp22.ICCID]: The ICCID of the profile.
 // - [sgp22.ISDPAID]: The ISD-P AID of the profile.
 //
-// See https://aka.pw/sgp22/v2.5#page=204 (Section 5.7.17, ES10c.DisableProfile)
+// See SGP.22 v3.1 §5.7.17, ES10c.DisableProfile.
 func (c *Client) DisableProfile(identifier any, refresh bool) error {
 	return c.setProfile(sgp22.DisableProfile, identifier, refresh)
 }
@@ -86,12 +87,12 @@ func (c *Client) DeleteProfile(identifier any) error {
 	return c.setProfile(sgp22.DeleteProfile, identifier, false)
 }
 
-// ProfileDetails requests all SGP.22 v2.5 profile-list fields for one ICCID.
-func (c *Client) ProfileDetails(iccid sgp22.ICCID) (*sgp22.ProfileInfo, error) {
-	return c.selectedProfile(iccid, sgp22.TagNotificationConfigurationInfo, sgp22.TagProfilePolicyRules, sgp22.TagSMDPProprietaryData, sgp22.TagServiceSpecificData)
+// ProfileDetails retrieves the local management metadata for one profile.
+func (c *Client) ProfileDetails(iccid sgp22.ICCID) (*sgp22v3.ProfileInfo, error) {
+	return c.selectedProfile(iccid, sgp22v3.TagRPMConfiguration, sgp22v3.TagEnabledOnESIMPort, sgp22v3.TagDeviceChangeConfiguration, sgp22.TagNotificationConfigurationInfo, sgp22.TagProfilePolicyRules, sgp22.TagSMDPProprietaryData, sgp22.TagServiceSpecificData)
 }
 
-func (c *Client) selectedProfile(identifier any, tags ...bertlv.Tag) (*sgp22.ProfileInfo, error) {
+func (c *Client) selectedProfile(identifier any, tags ...bertlv.Tag) (*sgp22v3.ProfileInfo, error) {
 	criterion, err := profileIdentifierTLV(identifier)
 	if err != nil {
 		return nil, err
@@ -139,7 +140,7 @@ func (c *Client) setProfile(operation sgp22.ProfileOperation, identifier any, re
 	if err != nil {
 		return err
 	}
-	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22.ProfileOperationRequest{
+	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22v3.ProfileOperationRequest{
 		Operation:  operation,
 		Identifier: id,
 		Refresh:    refresh,
@@ -160,7 +161,7 @@ func (c *Client) MemoryReset(options sgp22.EuiccMemoryResetRequest) error {
 // EID returns the EID of the eUICC.
 // The EID is a unique identifier of the eUICC.
 //
-// See https://aka.pw/sgp22/v2.5#page=209 (Section 5.7.20, ES10c.GetEID)
+// See SGP.22 v3.1 §5.7.20, ES10c.GetEID.
 func (c *Client) EID() ([]byte, error) {
 	response, err := sgp22.InvokeAPDU(c.APDU, new(sgp22.GetEuiccDataRequest))
 	if err != nil {
@@ -171,7 +172,7 @@ func (c *Client) EID() ([]byte, error) {
 
 // SetNickname sets the nickname of the profile.
 //
-// See https://aka.pw/sgp22/v2.5#page=209 (Section 5.7.21, ES10c.SetNickname)
+// See SGP.22 v3.1 §5.7.21, ES10c.SetNickname.
 func (c *Client) SetNickname(iccid sgp22.ICCID, nickname string) error {
 	_, err := sgp22.InvokeAPDU(c.APDU, &sgp22.SetNicknameRequest{
 		ICCID:    iccid,

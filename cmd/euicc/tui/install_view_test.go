@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/lpa"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 func TestCompactInstallPane(t *testing.T) {
@@ -14,7 +14,7 @@ func TestCompactInstallPane(t *testing.T) {
 	if lines := m.installPane(24, 1); len(lines) != 1 || !strings.Contains(lines[0], string(lpa.DownloadStageInstall)) {
 		t.Fatalf("short progress pane hid the active stage: %q", lines)
 	}
-	m.install = &installFlow{page: eventsPage, cursor: 2, events: []sgp22.EventEntry{
+	m.install = &installFlow{page: eventsPage, cursor: 2, events: []sgp22v3.EventEntry{
 		{Address: "one.example"}, {Address: "two.example"}, {Address: "three.example"},
 	}}
 	lines := m.installPane(24, 2)

@@ -11,10 +11,3 @@ func TestOptionsNormalizeRejectsNil(t *testing.T) {
 		t.Error("New(nil) error = nil")
 	}
 }
-
-func TestOptionsNormalizeRejectsEmptyPrefixedVersion(t *testing.T) {
-	opts := &Options{AdminProtocolVersion: "v"}
-	if err := opts.Normalize(); err == nil {
-		t.Error("Options.Normalize() error = nil for version v")
-	}
-}

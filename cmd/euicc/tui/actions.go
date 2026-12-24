@@ -35,10 +35,23 @@ func (m *model) actions() []action {
 					return nil
 				}},
 				action{"a", "Download using activation code", func() tea.Cmd { return m.startInstall(false) }},
+				action{"g", "Download using the configured SM-DP+", func() tea.Cmd { m.install = &installFlow{page: identityPage}; return nil }},
+				action{"t", "Transfer or resume by ICCID", func() tea.Cmd { m.install = &installFlow{page: transferByICCIDPage}; return nil }},
+				action{"v", "Recover a profile after device change", func() tea.Cmd {
+					m.install = &installFlow{page: recoveryPage}
+					return nil
+				}},
+				action{"u", "Run remote profile management…", func() tea.Cmd { m.startInstall(false); m.install.rpm = true; return nil }},
 				action{"s", "Discover profiles via SM-DS", func() tea.Cmd { return m.startInstall(true) }},
 				action{"n", "Pending notifications", m.showNotifications},
 				action{"i", "Card information", m.showCardInfo},
 			)
+		}
+		if m.target.Driver == "ccid" {
+			options = append(options, action{"p", "Select eSIM port…", func() tea.Cmd {
+				m.screen, m.input, m.notice = portScreen, "", ""
+				return nil
+			}})
 		}
 		return append(options,
 			action{"r", "Refresh card", m.refreshSelected},
@@ -49,6 +62,18 @@ func (m *model) actions() []action {
 			m.screen, m.input = renameScreen, m.detail.Nickname
 			return nil
 		}})
+		if m.detail.RPMPollingAddress != "" {
+			options = append(options, action{"u", "Check profile for remote updates…", func() tea.Cmd {
+				m.install = &installFlow{page: identityPage, rpm: true, pollICCID: m.detail.ICCID, host: m.detail.RPMPollingAddress}
+				return nil
+			}})
+		}
+		if m.detail.TransferSupported {
+			options = append(options, action{"t", "Transfer profile to a new device…", func() tea.Cmd {
+				m.install = &installFlow{page: destinationEIDPage, transferICCID: m.detail.ICCID}
+				return nil
+			}})
+		}
 		switch m.detail.State {
 		case "enabled":
 			options = append(options, m.confirmAction("d", "Disable profile…", "disable"))
@@ -62,6 +87,7 @@ func (m *model) actions() []action {
 func (m *model) confirmAction(key, label, operation string) action {
 	return action{key, label, func() tea.Cmd {
 		m.action, m.screen, m.notice = operation, confirmScreen, ""
+		m.deleteConfirmed = false
 		return nil
 	}}
 }

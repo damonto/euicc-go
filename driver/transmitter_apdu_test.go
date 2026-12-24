@@ -6,7 +6,8 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
@@ -19,10 +20,10 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MarshalValue() error = %v", err)
 	}
-	installEvent := sgp22.NotificationEventInstall
-	enableEvent := sgp22.NotificationEventEnable
-	disableEvent := sgp22.NotificationEventDisable
-	deleteEvent := sgp22.NotificationEventDelete
+	installEvent := sgp22v3.NotificationEventInstall
+	enableEvent := sgp22v3.NotificationEventEnable
+	disableEvent := sgp22v3.NotificationEventDisable
+	deleteEvent := sgp22v3.NotificationEventDelete
 	installCriteria, err := bertlv.MarshalValue(bertlv.ContextSpecific.Primitive(1), &installEvent)
 	if err != nil {
 		t.Fatalf("MarshalValue() error = %v", err)
@@ -47,12 +48,12 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 	}{
 		{
 			name:    "EuiccConfiguredAddresses",
-			request: new(sgp22.EuiccConfiguredAddressesRequest),
+			request: new(sgp22v3.EuiccConfiguredAddressesRequest),
 			apdu:    "81E2910003BF3C0000",
 		},
 		{
 			name:    "SetDefaultDPAddress",
-			request: &sgp22.SetDefaultDPAddressRequest{DefaultDPAddress: "example.com"},
+			request: &sgp22v3.SetDefaultDPAddressRequest{DefaultDPAddress: "example.com"},
 			apdu:    "81E2910010BF3F0D800B6578616D706C652E636F6D00",
 		},
 		{
@@ -77,73 +78,73 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		},
 		{
 			name:    "ListNotificationAll",
-			request: new(sgp22.ListNotificationRequest),
+			request: new(sgp22v3.ListNotificationRequest),
 			apdu:    "81E2910003BF280000",
 		},
 		{
 			name: "ListNotificationInstall",
-			request: &sgp22.ListNotificationRequest{
-				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventInstall: true},
+			request: &sgp22v3.ListNotificationRequest{
+				Filter: map[sgp22v3.NotificationEvent]bool{sgp22v3.NotificationEventInstall: true},
 			},
 			apdu: "81E2910007BF28048102078000",
 		},
 		{
 			name: "ListNotificationEnable",
-			request: &sgp22.ListNotificationRequest{
-				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventEnable: true},
+			request: &sgp22v3.ListNotificationRequest{
+				Filter: map[sgp22v3.NotificationEvent]bool{sgp22v3.NotificationEventEnable: true},
 			},
 			apdu: "81E2910007BF28048102064000",
 		},
 		{
 			name: "ListNotificationDisable",
-			request: &sgp22.ListNotificationRequest{
-				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventDisable: true},
+			request: &sgp22v3.ListNotificationRequest{
+				Filter: map[sgp22v3.NotificationEvent]bool{sgp22v3.NotificationEventDisable: true},
 			},
 			apdu: "81E2910007BF28048102052000",
 		},
 		{
 			name: "ListNotificationDelete",
-			request: &sgp22.ListNotificationRequest{
-				Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventDelete: true},
+			request: &sgp22v3.ListNotificationRequest{
+				Filter: map[sgp22v3.NotificationEvent]bool{sgp22v3.NotificationEventDelete: true},
 			},
 			apdu: "81E2910007BF28048102041000",
 		},
 		{
 			name:    "RetrieveNotificationsListAll",
-			request: new(sgp22.RetrieveNotificationsListRequest),
+			request: new(sgp22v3.RetrieveNotificationsListRequest),
 			apdu:    "81E2910003BF2B0000",
 		},
 		{
 			name: "RetrieveNotificationsListInstall",
-			request: &sgp22.RetrieveNotificationsListRequest{
+			request: &sgp22v3.RetrieveNotificationsListRequest{
 				SearchCriteria: installCriteria,
 			},
 			apdu: "81E2910009BF2B06A0048102078000",
 		},
 		{
 			name: "RetrieveNotificationsListEnable",
-			request: &sgp22.RetrieveNotificationsListRequest{
+			request: &sgp22v3.RetrieveNotificationsListRequest{
 				SearchCriteria: enableCriteria,
 			},
 			apdu: "81E2910009BF2B06A0048102064000",
 		},
 		{
 			name: "RetrieveNotificationsListDisable",
-			request: &sgp22.RetrieveNotificationsListRequest{
+			request: &sgp22v3.RetrieveNotificationsListRequest{
 				SearchCriteria: disableCriteria,
 			},
 			apdu: "81E2910009BF2B06A0048102052000",
 		},
 		{
 			name: "RetrieveNotificationsListDelete",
-			request: &sgp22.RetrieveNotificationsListRequest{
+			request: &sgp22v3.RetrieveNotificationsListRequest{
 				SearchCriteria: deleteCriteria,
 			},
 			apdu: "81E2910009BF2B06A0048102041000",
 		},
 		{
 			name:    "ProfileInfoListAll",
-			request: new(sgp22.ProfileInfoListRequest),
+			request: new(sgp22v3.ProfileInfoListRequest),
 			apdu:    "81E2910003BF2D0000",
 		},
 		{
@@ -165,7 +166,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		},
 		{
 			name: "EnableProfile",
-			request: &sgp22.ProfileOperationRequest{
+			request: &sgp22v3.ProfileOperationRequest{
 				Operation:  sgp22.EnableProfile,
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 				Refresh:    false,
@@ -174,7 +175,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		},
 		{
 			name: "DisableProfile",
-			request: &sgp22.ProfileOperationRequest{
+			request: &sgp22v3.ProfileOperationRequest{
 				Operation:  sgp22.DisableProfile,
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 				Refresh:    false,
@@ -183,7 +184,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		},
 		{
 			name: "DeleteProfile",
-			request: &sgp22.ProfileOperationRequest{
+			request: &sgp22v3.ProfileOperationRequest{
 				Operation:  sgp22.DeleteProfile,
 				Identifier: bertlv.NewValue(bertlv.Application.Primitive(26), iccid),
 			},
@@ -191,7 +192,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 		},
 		{
 			name: "RetrieveNotificationsListBySequence",
-			request: &sgp22.RetrieveNotificationsListRequest{
+			request: &sgp22v3.RetrieveNotificationsListRequest{
 				SearchCriteria: searchCriteria,
 			},
 			apdu: "81E291000BBF2B08A00680044000000000",
@@ -254,11 +255,11 @@ func TestTransmitRetainsCardInfoResponseData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Close()
-	var info sgp22.EUICCInfo1
+	var info sgp22v3.EUICCInfo1
 	if err := tx.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(info.ResponseData, want) || info.SVN.String() != "2.5.0" {
-		t.Fatalf("ResponseData %x, SVN %v", info.ResponseData, info.SVN)
+	if !bytes.Equal(info.ResponseData, want) || info.LowestSVN.String() != "2.5.0" {
+		t.Fatalf("ResponseData %x, SVN %v", info.ResponseData, info.LowestSVN)
 	}
 }

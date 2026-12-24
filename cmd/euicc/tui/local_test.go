@@ -59,6 +59,10 @@ func TestDeleteNeedsDisabledProfileAndConsent(t *testing.T) {
 	}
 	drain(m, typeText(m, "x"))
 	drain(m, typeText(m, "y"))
+	if c.writes != 0 {
+		t.Fatal("first confirmation deleted the profile")
+	}
+	drain(m, typeText(m, "y"))
 	if c.writes != 1 || len(m.profiles) != 1 || m.profiles[0].Name != "Home" {
 		t.Fatalf("writes %d, profiles %+v", c.writes, m.profiles)
 	}

@@ -9,7 +9,8 @@ import (
 	"slices"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/driver/iso7816"
+	"github.com/damonto/euicc-go/sgp22"
 	wwanapdu "github.com/damonto/wwan-go/apdu"
 )
 
@@ -206,7 +207,7 @@ func (t *cardTransmitter) transmitAPDU(request *wwanapdu.Request) (wwanapdu.Resp
 	}
 	t.logger.DebugContext(ctx, "receive APDU", "status", fmt.Sprintf("%04X", response.SW()), "length", len(b))
 	if !response.OK() && response.SW1() != 0x91 && !response.HasMore() {
-		err = fmt.Errorf("returned an unexpected response with status %04X", response.SW())
+		err = wwanapdu.StatusError{SW: response.SW()}
 	}
 	return response, err
 }
@@ -244,4 +245,11 @@ func (t *cardTransmitter) Close() error {
 		closeChannel(t.channel, t.logicalChannel),
 		disconnectChannel(t.channel),
 	)
+}
+
+func (t *transmitter) PortConfiguration() (iso7816.MEPMode, byte, byte) {
+	if p, ok := t.card.channel.(iso7816.PortProvider); ok {
+		return p.PortConfiguration()
+	}
+	return iso7816.SEP, 0, 0
 }

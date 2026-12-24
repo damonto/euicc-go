@@ -7,7 +7,8 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type deletionCard struct {
@@ -18,7 +19,7 @@ type deletionCard struct {
 
 func (card *deletionCard) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
 	switch req := request.(type) {
-	case *sgp22.ProfileOperationRequest:
+	case *sgp22v3.ProfileOperationRequest:
 		card.operations = append(card.operations, req.Operation)
 		return response.UnmarshalBERTLV(children(constructed(uint64(req.Operation)), value(primitive(0), []byte{byte(card.result)})))
 	default:

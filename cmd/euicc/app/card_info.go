@@ -7,7 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	sgp22 "github.com/damonto/euicc-go/v2"
+	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // FormatStorageSize formats a byte count for display, starting at KiB.
@@ -36,12 +37,23 @@ type CardInfo struct {
 }
 
 type CardAddresses struct {
-	DefaultSMDP string `json:"default_smdp_address"`
-	RootSMDS    string `json:"root_smds_address"`
+	DefaultSMDP     string         `json:"default_smdp_address"`
+	RootSMDS        string         `json:"root_smds_address"`
+	AdditionalRoots []string       `json:"additional_root_smds_addresses,omitempty"`
+	AllowedCI       string         `json:"allowed_ci_key_id,omitempty"`
+	CIList          []ConfiguredCI `json:"configured_ci,omitempty"`
+}
+
+type ConfiguredCI struct {
+	KeyID string `json:"key_id"`
+	Name  string `json:"name"`
 }
 
 type CardIdentity struct {
-	RSPVersion         string   `json:"rsp_version"`
+	LowestSVN          string   `json:"lowest_svn"`
+	HighestSVN         string   `json:"highest_svn,omitempty"`
+	SigningKeyIDsV3    []string `json:"v3_signing_key_ids,omitzero"`
+	RSPCapabilities    []string `json:"rsp_capabilities,omitzero"`
 	VerificationKeyIDs []string `json:"verification_key_ids"`
 	SigningKeyIDs      []string `json:"signing_key_ids"`
 	ResponseHex        string   `json:"response_hex"`
@@ -59,7 +71,8 @@ type CardPlatform struct {
 	FreeNonVolatileBytes      uint64             `json:"free_non_volatile_bytes"`
 	FreeVolatileBytes         uint64             `json:"free_volatile_bytes"`
 	UICCCapabilities          []string           `json:"uicc_capabilities"`
-	RSPCapabilities           []string           `json:"rsp_capabilities"`
+	LPAMode                   string             `json:"lpa_mode,omitempty"`
+	AdditionalEUICCInfo       string             `json:"additional_euicc_info,omitempty"`
 	Category                  string             `json:"category,omitempty"`
 	ForbiddenPolicyRules      []string           `json:"forbidden_policy_rules,omitzero"`
 	SASAccreditationNumber    string             `json:"sas_accreditation_number"`
@@ -80,7 +93,13 @@ var uiccCapabilities = []string{
 	"Java Card", "MULTOS", "Multiple USIM", "Multiple ISIM", "Multiple CSIM", "BER-TLV files", "DF link", "CAT-TP",
 	"Get Identity", "Profile A (X25519)", "Profile B (P-256)", "SUCI calculator API", "DNS resolution", "SCP11ac", "SCP11c authorization", "S16 mode",
 }
-var rspCapabilities = []string{"Additional profile", "CRL support", "Remote profile management", "Test profile support", "Device info extensibility", "Service-specific data"}
+var rspCapabilities = []string{
+	"Additional profile", "Load CRL", "Remote profile management", "Test profile support", "Device info extensibility", "Service-specific data",
+	"HRI server address", "Service provider message", "LPA proxy", "Enterprise profiles", "Service description", "Device change",
+	"Encrypted device change data", "Estimated profile size", "Profile size in list", "CRL stapling", "Certificate chain verification",
+	"Signed SM-DS response", "RSP capabilities in EUICCInfo1", "OS update", "Cancel on empty profile or provider name",
+	"Update notification configuration", "Update metadata", "V3 objects in authentication context", "Push service registration",
+}
 var treProperties = []string{"Discrete", "Integrated", "Remote memory"}
 
 func capabilityNames(bits sgp22.CapabilityBits, names []string) []string {
@@ -98,7 +117,7 @@ func capabilityNames(bits sgp22.CapabilityBits, names []string) []string {
 	return out
 }
 
-func cardIdentity(info sgp22.EUICCInfo) CardIdentity {
+func cardIdentity(info sgp22v3.EUICCInfo) CardIdentity {
 	hexIDs := func(ids [][]byte) []string {
 		out := make([]string, len(ids))
 		for i, id := range ids {
@@ -106,20 +125,40 @@ func cardIdentity(info sgp22.EUICCInfo) CardIdentity {
 		}
 		return out
 	}
-	return CardIdentity{
-		RSPVersion: info.SVN.String(), VerificationKeyIDs: hexIDs(info.VerificationKeyIDs),
+	id := CardIdentity{
+		LowestSVN: info.LowestSVN.String(), VerificationKeyIDs: hexIDs(info.VerificationKeyIDs),
 		SigningKeyIDs: hexIDs(info.SigningKeyIDs), ResponseHex: fmt.Sprintf("%X", info.ResponseData),
 	}
+	if info.HighestSVN != nil {
+		id.HighestSVN = info.HighestSVN.String()
+	}
+	if info.SigningKeyIDsV3 != nil {
+		id.SigningKeyIDsV3 = hexIDs(info.SigningKeyIDsV3)
+	}
+	if info.RSPCapabilities != nil {
+		id.RSPCapabilities = capabilityNames(info.RSPCapabilities, rspCapabilities)
+	}
+	return id
 }
 
-func cardPlatform(info *sgp22.EUICCInfo2) *CardPlatform {
+func cardPlatform(info *sgp22v3.EUICCInfo2) *CardPlatform {
 	p := &CardPlatform{
 		CardIdentity: cardIdentity(info.EUICCInfo), FirmwareVersion: info.FirmwareVersion.String(),
 		ProfileVersion: info.ProfileVersion.String(), ProtectionProfileVersion: info.ProtectionProfileVersion.String(),
 		InstalledApplications: info.Resources.InstalledApplications,
 		FreeNonVolatileBytes:  info.Resources.FreeNonVolatileBytes, FreeVolatileBytes: info.Resources.FreeVolatileBytes,
-		UICCCapabilities: capabilityNames(info.UICCCapabilities, uiccCapabilities), RSPCapabilities: capabilityNames(info.RSPCapabilities, rspCapabilities),
+		UICCCapabilities: capabilityNames(info.UICCCapabilities, uiccCapabilities), AdditionalEUICCInfo: fmt.Sprintf("%X", info.AdditionalEUICCInfo),
 		SASAccreditationNumber: info.SASAccreditationNumber, TREProductReference: info.TREProductReference,
+	}
+	if mode := info.LPAMode; mode != nil {
+		switch *mode {
+		case 0:
+			p.LPAMode = "LPAd"
+		case 1:
+			p.LPAMode = "LPAe"
+		default:
+			p.LPAMode = fmt.Sprintf("unknown (%d)", *mode)
+		}
 	}
 	if info.AdditionalProfileVersions != nil {
 		p.AdditionalProfileVersions = make([]string, len(info.AdditionalProfileVersions))
@@ -184,12 +223,18 @@ func (s *cardSession) CardInfo() (CardInfo, error) {
 	if a, err := s.client.EUICCConfiguredAddresses(); err != nil {
 		record("configured addresses", err)
 	} else {
-		card.Addresses = &CardAddresses{a.DefaultSMDPAddress, a.RootSMDSAddress}
+		card.Addresses = &CardAddresses{
+			DefaultSMDP: a.DefaultSMDPAddress, RootSMDS: a.RootSMDSAddress,
+			AdditionalRoots: a.AdditionalRootSMDSAddresses, AllowedCI: fmt.Sprintf("%X", a.AllowedCIPKID),
+		}
+		for _, ci := range a.CIList {
+			card.Addresses.CIList = append(card.Addresses.CIList, ConfiguredCI{KeyID: fmt.Sprintf("%X", ci.KeyID), Name: ci.Name})
+		}
 	}
 	if i, err := s.client.EUICCInfo1(); err != nil {
 		record("EUICCInfo1", err)
 	} else {
-		id := cardIdentity(sgp22.EUICCInfo(*i))
+		id := cardIdentity(sgp22v3.EUICCInfo(*i))
 		card.Info1 = &id
 	}
 	return card, errors.Join(failures...)
@@ -214,10 +259,26 @@ func CardFields(card CardInfo) []InfoField {
 	if a := card.Addresses; a != nil {
 		add("Default SM-DP+", cmp.Or(a.DefaultSMDP, "not configured"))
 		add("Root SM-DS", a.RootSMDS)
+		list("Additional root SM-DS addresses", a.AdditionalRoots)
+		if a.AllowedCI != "" {
+			add("Default SM-DP+ allowed CI key ID", a.AllowedCI)
+		}
+		for _, ci := range a.CIList {
+			add("Configured CI", ci.Name+" ("+ci.KeyID+")")
+		}
 	}
 	if p := card.CardPlatform; p != nil {
 		add("Firmware", p.FirmwareVersion)
-		add("RSP version", p.RSPVersion)
+		add("Lowest SVN", p.LowestSVN)
+		if p.HighestSVN != "" {
+			add("Highest SVN", p.HighestSVN)
+		}
+		if p.LPAMode != "" {
+			add("Active LPA", p.LPAMode)
+		}
+		if p.AdditionalEUICCInfo != "" {
+			add("Additional eUICC info (hex)", p.AdditionalEUICCInfo)
+		}
 		add("Free nonvolatile memory", FormatStorageSize(p.FreeNonVolatileBytes))
 		add("Free volatile memory", FormatStorageSize(p.FreeVolatileBytes))
 		add("Installed applications (wire value)", strconv.FormatUint(p.InstalledApplications, 10))
@@ -247,9 +308,15 @@ func CardFields(card CardInfo) []InfoField {
 		}
 		list("CI verification key IDs", p.VerificationKeyIDs)
 		list("CI signing key IDs", p.SigningKeyIDs)
+		list("V3 CI signing key IDs", p.SigningKeyIDsV3)
 	}
 	if i := card.Info1; i != nil {
-		add("EUICCInfo1 RSP version", i.RSPVersion)
+		add("EUICCInfo1 lowest SVN", i.LowestSVN)
+		if i.HighestSVN != "" {
+			add("EUICCInfo1 highest SVN", i.HighestSVN)
+		}
+		list("EUICCInfo1 RSP capabilities", i.RSPCapabilities)
+		list("EUICCInfo1 v3 signing key IDs", i.SigningKeyIDsV3)
 		list("EUICCInfo1 verification key IDs", i.VerificationKeyIDs)
 		list("EUICCInfo1 signing key IDs", i.SigningKeyIDs)
 	}

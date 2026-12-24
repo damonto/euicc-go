@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/damonto/euicc-go/driver"
+	"github.com/damonto/euicc-go/sgp22"
+
 	"github.com/damonto/euicc-go/http"
-	sgp22 "github.com/damonto/euicc-go/v2"
 )
 
 // GSMAISDRApplicationAID is the AID of the GSMA SGP.02 ISD-R application.
@@ -27,9 +26,9 @@ type Client struct {
 }
 
 // Options is the configuration for the LPA client.
-// It includes the channel for APDU communication, logger, AID, maximum APDU size (MSS), admin protocol version, and timeout.
+// It includes the channel for APDU communication, logger, AID, maximum APDU size (MSS), and timeout.
 type Options struct {
-	// RootCAs overrides the production CI pool, for example with rootci.TestRootCAs().
+	// RootCAs overrides the public and production CI pools, for example with rootci.TestRootCAs().
 	RootCAs *x509.CertPool
 	// Channel is the channel for APDU communication. It is required for APDU communication.
 	Channel driver.SmartCardChannel
@@ -37,23 +36,10 @@ type Options struct {
 	AID []byte
 	// MSS is the maximum APDU size. It defaults to 255.
 	MSS int
-	// AdminProtocolVersion is the version of the admin protocol. It defaults to "2.5.0".
-	AdminProtocolVersion string
 	// Logger is the logger for the LPA client. It defaults to slog.Default().
 	Logger *slog.Logger
 	// Timeout is the timeout for the HTTP client. It defaults to 30 seconds.
 	Timeout time.Duration
-}
-
-var adminVersion = regexp.MustCompile("^2[.][0-9]+[.][0-9]+$")
-
-func (opts *Options) validateAdminProtocolVersion() error {
-	opts.AdminProtocolVersion = strings.TrimPrefix(opts.AdminProtocolVersion, "v")
-	// Currently only v2.x.x is supported
-	if !adminVersion.MatchString(opts.AdminProtocolVersion) {
-		return fmt.Errorf("unsupported admin protocol version: %s", opts.AdminProtocolVersion)
-	}
-	return nil
 }
 
 func (opts *Options) validateMSS() error {
@@ -65,9 +51,6 @@ func (opts *Options) validateMSS() error {
 
 func (opts *Options) validate() error {
 	if err := opts.validateMSS(); err != nil {
-		return err
-	}
-	if err := opts.validateAdminProtocolVersion(); err != nil {
 		return err
 	}
 	if opts.Channel == nil {
@@ -82,9 +65,6 @@ func (opts *Options) setDefaults() {
 	}
 	if opts.MSS == 0 {
 		opts.MSS = 255
-	}
-	if opts.AdminProtocolVersion == "" {
-		opts.AdminProtocolVersion = "2.5.0"
 	}
 	if opts.Timeout == 0 {
 		opts.Timeout = 30 * time.Second
@@ -119,8 +99,7 @@ func New(opts *Options) (*Client, error) {
 	}
 	c.APDU = c.transmitter
 	c.HTTP = &http.Client{
-		Client:               httpClient,
-		AdminProtocolVersion: opts.AdminProtocolVersion,
+		Client: httpClient,
 	}
 	return &c, nil
 }
