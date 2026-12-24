@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	charm.land/bubbletea/v2 v2.4.1
-	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/damonto/euicc-go v1.2.1-0.20261219053740-499d3eecff75
 	github.com/damonto/wwan-go v0.1.1-0.20261222074044-9f5532a1f9a9
