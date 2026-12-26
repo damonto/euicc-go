@@ -55,9 +55,6 @@ func (c *Client) SendRequest(u *url.URL, request, response any) (err error) {
 	if httpResponse.StatusCode != want {
 		return fmt.Errorf("unexpected HTTP status %d (expected %d)", httpResponse.StatusCode, want)
 	}
-	if httpResponse.Header.Get("X-Admin-Protocol") != adminProtocol {
-		return errors.New("missing or invalid RSP admin protocol header")
-	}
 	if want == http.StatusNoContent {
 		var b [1]byte
 		_, err := io.ReadFull(httpResponse.Body, b[:])
