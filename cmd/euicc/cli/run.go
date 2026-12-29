@@ -279,7 +279,7 @@ func (c Command) execute(ctx context.Context, card app.Session, stdin io.Reader,
 		if err != nil {
 			return err
 		}
-		return printEvents(out, entries, c.json)
+		return printEvents(out, entries, c.json, c.version)
 	case "profile download":
 		return c.download(ctx, card, stdin, out, diag)
 	case "profile recover":

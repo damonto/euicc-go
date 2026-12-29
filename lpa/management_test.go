@@ -34,7 +34,7 @@ func (f *rpmFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		return f.downloadFixture.RoundTrip(req)
 	}
 	defer req.Body.Close()
-	var clientRequest sgp22v3.ES9AuthenticateClientRequest
+	var clientRequest sgp22.AuthenticateClientRequest
 	if err := json.NewDecoder(req.Body).Decode(&clientRequest); err != nil {
 		return nil, err
 	}
@@ -110,6 +110,10 @@ func TestRunRPM(t *testing.T) {
 				}
 				if tc.reject {
 					return ErrRejected
+				}
+				if tc.pending && confirmations == 1 {
+					code.SMDP.Host = "different.example"
+					code.OID = "1.2.4"
 				}
 				return nil
 			}}
@@ -239,13 +243,17 @@ func TestRPMPortSelectionAndLoadFailure(t *testing.T) {
 			for _, op := range tc.operations {
 				pkg.Children = append(pkg.Children, children(sequence, children(constructed(op), value(sgp22.TagICCID, make([]byte, 10)))))
 			}
-			reply := &sgp22v3.ES9AuthenticateClientResponse{
-				Kind: sgp22v3.AuthenticationRPM, TransactionID: []byte{1},
-				ServerCapabilities: sgp22.CapabilityBits{true, true},
-				Signed3:            children(sequence, value(primitive(0), []byte{1}), pkg), Signature3: signature(),
+			reply := &authenticatedSession{
+				rspSession: rspSession{
+					client: c, address: &url.URL{Scheme: "https", Host: "dp.example"},
+					id: []byte{1}, serverCaps: sgp22.CapabilityBits{true, true},
+				},
+				operation: rpmAuthorization{signedPayload: signedPayload{
+					signed: children(sequence, value(primitive(0), []byte{1}), pkg), signature: signature(),
+				}},
 			}
 			opts := RPMOptions{TargetPort: new(byte(2)), Confirm: func(context.Context, []RPMCommand) error { return nil }}
-			_, _, err := c.executeRPM(t.Context(), &url.URL{Scheme: "https", Host: "dp.example"}, reply, opts)
+			_, _, err := reply.executeRPM(t.Context(), opts)
 			if !apdu.IsStatus(err, 0x6a80) || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22v3.CancelSessionReasonLoadRPMPackageError}) {
 				t.Fatalf("load failed with %v, cancellations %v", err, f.cancellations)
 			}

@@ -130,7 +130,7 @@ func TestV3ActionsRequireOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		screen screen
 		keys   string
-	}{{profilesScreen, "stuv"}, {detailScreen, "tu"}} {
+	}{{profilesScreen, "tuv"}, {detailScreen, "tu"}} {
 		m.screen = tc.screen
 		for _, key := range tc.keys {
 			m.version, m.notice = lpa.V2, ""
@@ -144,6 +144,16 @@ func TestV3ActionsRequireOptIn(t *testing.T) {
 			}
 			m.install = nil
 		}
+	}
+}
+
+func TestDiscoveryActionStartsWithV2(t *testing.T) {
+	m, _ := setup(t)
+	defer m.cancel()
+	m.screen, m.version = profilesScreen, lpa.V2
+	press(m, 's')
+	if m.install == nil || !m.install.discovery {
+		t.Fatal("v2 discovery action did not start")
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 type prompts struct {
@@ -108,8 +108,8 @@ func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
 	return &lpa.DownloadOptions{
 		Device:     c.info,
 		OnProgress: func(stage lpa.DownloadStage) { fmt.Fprintln(p.out, stage) },
-		Confirm: func(ctx context.Context, profile *sgp22v3.ProfileInfo, strong bool) error {
-			if message := app.ProviderMessage(profile.ServiceProviderMessage); message != "" {
+		Confirm: func(ctx context.Context, profile *sgp22.ProfileInfo, strong bool) error {
+			if message := app.ProviderMessage(profile.V3.ServiceProviderMessage); message != "" {
 				fmt.Fprintln(p.out, message)
 			}
 			label := fmt.Sprintf("Install %s from %s (ICCID %s)?", cell(profile.ProfileName), cell(profile.ServiceProviderName), profile.ICCID)
@@ -156,9 +156,9 @@ func (c Command) processEvent(ctx context.Context, card app.Session, in io.Reade
 	opts.GetConfirmationCode = func(ctx context.Context) (string, error) {
 		return p.line(ctx, "Operator confirmation code: ", true)
 	}
-	entries, result, err := card.ProcessEvent(ctx, sgp22v3.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts, lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM})
+	entries, result, err := card.ProcessEvent(ctx, sgp22.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts, lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM})
 	if err == nil && entries != nil {
-		return printEvents(out, entries, false)
+		return printEvents(out, entries, false, c.version)
 	}
 	return reportInstall(out, diag, result, err)
 }
@@ -196,7 +196,7 @@ func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) err
 
 func (c Command) transfer(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
-	opts := lpa.TransferOptions{Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC, Confirm: func(ctx context.Context, profile *sgp22v3.ProfileInfo, message *sgp22v3.LocalisedTextMessage) error {
+	opts := lpa.TransferOptions{Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC, Confirm: func(ctx context.Context, profile *sgp22.ProfileInfo, message *sgp22.LocalisedTextMessage) error {
 		if p.terminal == nil {
 			return fmt.Errorf("device change requires an interactive terminal: %w", lpa.ErrPostponed)
 		}
@@ -241,14 +241,21 @@ func reportInstall(out, diag io.Writer, result app.InstallResult, err error) err
 	return err
 }
 
-func printEvents(out io.Writer, events []sgp22v3.EventEntry, asJSON bool) error {
+func printEvents(out io.Writer, events []sgp22.EventEntry, asJSON bool, version lpa.Version) error {
 	if asJSON {
 		if events == nil {
-			events = []sgp22v3.EventEntry{}
+			events = []sgp22.EventEntry{}
 		}
 		return json.NewEncoder(out).Encode(events)
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	if version == lpa.V2 {
+		fmt.Fprintln(tw, "HOST\tEVENT_ID")
+		for _, event := range events {
+			fmt.Fprintf(tw, "%s\t%s\n", cell(event.Address), cell(event.EventID))
+		}
+		return tw.Flush()
+	}
 	fmt.Fprintln(tw, "HOST\tEVENT_ID\tSOURCE_OID\tEVENT_TYPE")
 	for _, event := range events {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", cell(event.Address), cell(event.EventID), cell(event.SourceOID), event.EventType)

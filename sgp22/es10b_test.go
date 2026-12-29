@@ -186,7 +186,7 @@ func TestRetrieveNotificationsListResponseErrorChoice(t *testing.T) {
 }
 
 func TestNotificationMetadataUsesUTF8StringAddressTag(t *testing.T) {
-	metadata := new(sgp22v2.NotificationMetadata)
+	metadata := new(sgp22.NotificationMetadata)
 
 	if err := metadata.UnmarshalBERTLV(notificationMetadataTLV()); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -206,7 +206,7 @@ func TestPendingNotificationUnmarshalProfileInstallationResult(t *testing.T) {
 		),
 		bertlv.NewValue(bertlv.Application.Primitive(55), []byte{0x01}),
 	)
-	notification := new(sgp22v2.PendingNotification)
+	notification := new(sgp22.PendingNotification)
 
 	if err := notification.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -227,7 +227,7 @@ func TestPendingNotificationUnmarshalOtherSignedNotification(t *testing.T) {
 		bertlv.NewChildren(bertlv.ContextSpecific.Constructed(2)),
 		bertlv.NewChildren(bertlv.ContextSpecific.Constructed(3)),
 	)
-	notification := new(sgp22v2.PendingNotification)
+	notification := new(sgp22.PendingNotification)
 
 	if err := notification.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)

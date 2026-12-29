@@ -22,29 +22,13 @@ const (
 	RSPCommonAuthenticationV3 = 23
 )
 
-// EUICCInfo contains the fields shared by the two GetEuiccInfo responses.
-type EUICCInfo struct {
-	// ResponseData holds the complete BF20 or BF22 response data, excluding status words.
-	ResponseData       []byte
-	LowestSVN          sgp22.Version
-	HighestSVN         *sgp22.Version
-	SigningKeyIDsV3    [][]byte
-	RSPCapabilities    sgp22.CapabilityBits
-	VerificationKeyIDs [][]byte
-	SigningKeyIDs      [][]byte
-}
+type EUICCInfo = sgp22.EUICCInfo
 
 type EUICCInfo1 EUICCInfo
 
-type EUICCInfo2 struct {
-	EUICCInfo
-	sgp22.CardInfo2Fields
+type EUICCInfo2 sgp22.EUICCInfo2
 
-	LPAMode             *int
-	AdditionalEUICCInfo []byte
-}
-
-func (info *EUICCInfo) unmarshalFields(t *bertlv.TLV) error {
+func unmarshalCardIdentity(t *bertlv.TLV, info *EUICCInfo) error {
 	var parsed EUICCInfo
 	var identity sgp22.CardIdentity
 	if err := identity.UnmarshalBERTLV(t); err != nil {
@@ -88,7 +72,7 @@ func (info *EUICCInfo1) UnmarshalResponseAPDU(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := (*EUICCInfo)(info).unmarshalFields(t); err != nil {
+	if err := unmarshalCardIdentity(t, (*EUICCInfo)(info)); err != nil {
 		return err
 	}
 	info.ResponseData = bytes.Clone(data)
@@ -105,7 +89,7 @@ func (info *EUICCInfo2) UnmarshalResponseAPDU(data []byte) error {
 		return err
 	}
 	var parsed EUICCInfo2
-	if err := parsed.EUICCInfo.unmarshalFields(t); err != nil {
+	if err := unmarshalCardIdentity(t, &parsed.EUICCInfo); err != nil {
 		return err
 	}
 	if parsed.RSPCapabilities == nil {

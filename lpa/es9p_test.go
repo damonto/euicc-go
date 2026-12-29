@@ -69,7 +69,7 @@ func TestInstallationDeliveryLeavesOtherRecordsQueued(t *testing.T) {
 	if err := result.UnmarshalBERTLV(queuedNotification("a.example", 2)); err != nil {
 		t.Fatal(err)
 	}
-	err := client.deliverNotifications(&result)
+	err := client.deliverNotifications((*sgp22.PendingNotification)(&result))
 	if err == nil || !slices.Equal(q.sent, []sgp22.SequenceNumber{1, 2}) || !slices.Equal(q.removed, []sgp22.SequenceNumber{1}) {
 		t.Fatalf("sent=%v removed=%v err=%v", q.sent, q.removed, err)
 	}

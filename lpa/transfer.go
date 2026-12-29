@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"net/url"
 	"strings"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 type TransferOptions struct {
 	Device               DeviceInfo
 	TargetEID, TargetTAC string
-	Confirm              func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error
+	Confirm              func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error
 	GetConfirmationCode  func(context.Context) (string, error)
 	Store                RecoveryStore
 	Handoff              TransferHandoffStore
@@ -77,7 +76,7 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 		// The source still exists. Restart authentication and obtain consent
 		// for a new transfer instead of replaying a possibly consumed session.
 	} else if err == nil {
-		var profile *sgp22v3.ProfileInfo
+		var profile *sgp22.ProfileInfo
 		if pending.DeleteStoredProfile {
 			current, err := c.selectedProfile(iccid, sgp22v3.TagDeviceChangeConfiguration, sgp22.TagProfilePolicyRules)
 			if err != nil && !errors.Is(err, sgp22.ErrICCIDNotFound) {
@@ -87,7 +86,7 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 		}
 		forConsent := profile
 		if forConsent == nil {
-			forConsent = &sgp22v3.ProfileInfo{ProfileFields: sgp22v3.ProfileFields{ICCID: bytes.Clone(iccid)}}
+			forConsent = &sgp22.ProfileInfo{ICCID: bytes.Clone(iccid)}
 		}
 		if err := opts.Confirm(ctx, forConsent, nil); err != nil {
 			return nil, err
@@ -101,7 +100,7 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 	if err != nil {
 		return nil, err
 	}
-	config := profile.DeviceChangeConfiguration
+	config := profile.V3.DeviceChangeConfiguration
 	if config == nil {
 		return nil, errors.New("profile has no device change configuration")
 	}
@@ -144,29 +143,30 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 	if opts.Store == nil {
 		return nil, errors.New("device change requires a recovery store")
 	}
-	addr := &url.URL{Scheme: "https", Host: config.SMDPAddress}
-	var reply *sgp22v3.ES9AuthenticateClientResponse
+	var reply *authenticatedSession
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reply, err = c.managementAuth(addr.Host, config.AllowedCI, opts.Device, 1, iccid, targetEID, targetTAC)
+		reply, err = c.managementAuth(config.SMDPAddress, config.AllowedCI, opts.Device, deviceChangeAuthentication, iccid, targetEID, targetTAC)
 		if err != nil {
 			return nil, err
 		}
-		if reply.Kind != sgp22v3.AuthenticationWaiting {
+		wait, ok := reply.operation.(deviceChangeWait)
+		if !ok {
 			break
 		}
-		if err = c.waitForTransfer(ctx, addr, reply); err != nil {
+		if err = reply.waitForTransfer(ctx, wait); err != nil {
 			return nil, err
 		}
 	}
-	session := c.session(addr, reply)
-	if reply.Kind != sgp22v3.AuthenticationDeviceChange || !checkedID(reply.Signed4, session.id) {
+	session := reply.rspSession
+	change, ok := reply.operation.(deviceChangeAuthorization)
+	if !ok {
 		return nil, session.cancel(sgp22.CancelSessionReasonUndefined, errors.New("unexpected transfer response"))
 	}
 	var message *sgp22v3.LocalisedTextMessage
-	if raw := reply.ServiceProviderMessageForDC; raw != nil {
+	if raw := change.providerMessage; raw != nil {
 		message = new(sgp22v3.LocalisedTextMessage)
 		if !raw.Tag.Equal(bertlv.ContextSpecific.Constructed(1)) && !raw.Tag.Equal(bertlv.Universal.Constructed(16)) {
 			return nil, session.cancel(sgp22.CancelSessionReasonUndefined, sgp22.ErrUnexpectedTag)
@@ -175,11 +175,11 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 			return nil, session.cancel(sgp22.CancelSessionReasonUndefined, err)
 		}
 	}
-	if err = opts.Confirm(ctx, profile, message); err != nil {
+	if err = opts.Confirm(ctx, profile, (*sgp22.LocalisedTextMessage)(message)); err != nil {
 		return nil, session.cancel(downloadCancelReason(err), err)
 	}
-	prepare := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(77), reply.Signed4, reply.Signature4)
-	credential := sgp22v3.PrepareDownloadRequest{Signed2: reply.Signed4, TransactionID: session.id}
+	prepare := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(77), change.signed, change.signature)
+	credential := prepareDownloadRequest{Signed2: change.signed, TransactionID: session.id}
 	required, err := credential.NeedConfirmationCode()
 	if err != nil {
 		return nil, session.cancel(sgp22.CancelSessionReasonUndefined, err)
@@ -210,7 +210,7 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 	if !checkedID(success.First(bertlv.Universal.Constructed(16)), session.id) || !validSignature(success.First(bertlv.Application.Primitive(55))) {
 		return nil, errors.New("card refused transfer preparation")
 	}
-	confirm, err := sgp22.InvokeHTTP(c.HTTP, addr, &sgp22v3.ES9ConfirmDeviceChangeRequest{TransactionID: session.id, Response: proof})
+	confirm, err := sgp22.InvokeHTTP(c.HTTP, session.address, &sgp22v3.ES9ConfirmDeviceChangeRequest{TransactionID: session.id, Response: proof})
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +250,7 @@ func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts Tra
 		if err != nil {
 			return nil, errors.Join(ErrStateUncertain, err)
 		}
-		handoff.Recovery = &RecoveryRecord{EID: key, ICCID: iccid.String(), SMDPAddress: addr.Host, AllowedCI: config.AllowedCI, ExpiresAt: expires}
+		handoff.Recovery = &RecoveryRecord{EID: key, ICCID: iccid.String(), SMDPAddress: session.address.Host, AllowedCI: config.AllowedCI, ExpiresAt: expires}
 	}
 	if err := opts.Handoff.SaveHandoff(context.WithoutCancel(ctx), key, iccid.String(), handoff); err != nil {
 		return nil, errors.Join(ErrStateUncertain, err)
@@ -285,7 +285,7 @@ func (c *Client) verifyDeviceChange(ctx context.Context, iccid sgp22.ICCID, conf
 	return verified, err
 }
 
-func (c *Client) finishHandoff(ctx context.Context, opts TransferOptions, eid string, iccid sgp22.ICCID, handoff TransferHandoff, profile *sgp22v3.ProfileInfo) (*ActivationCode, error) {
+func (c *Client) finishHandoff(ctx context.Context, opts TransferOptions, eid string, iccid sgp22.ICCID, handoff TransferHandoff, profile *sgp22.ProfileInfo) (*ActivationCode, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -294,7 +294,7 @@ func (c *Client) finishHandoff(ctx context.Context, opts TransferOptions, eid st
 		return nil, err
 	}
 	if handoff.DeleteStoredProfile && profile != nil {
-		config := profile.DeviceChangeConfiguration
+		config := profile.V3.DeviceChangeConfiguration
 		if config == nil || !config.DeleteOldProfile || config.ActivationCode != handoff.ActivationCode {
 			return nil, errors.New("source profile transfer configuration changed")
 		}
@@ -338,15 +338,15 @@ func (c *Client) finishHandoff(ctx context.Context, opts TransferOptions, eid st
 	return &code, nil
 }
 
-func (c *Client) waitForTransfer(ctx context.Context, addr *url.URL, reply *sgp22v3.ES9AuthenticateClientResponse) error {
-	verified, err := c.managementAPDU(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(96), reply.Signed6, reply.Signature6))
+func (session rspSession) waitForTransfer(ctx context.Context, reply deviceChangeWait) error {
+	verified, err := session.client.managementAPDU(bertlv.NewChildren(bertlv.ContextSpecific.Constructed(96), reply.signed, reply.signature))
 	if err != nil {
 		return err
 	}
 	if ok := verified.First(bertlv.ContextSpecific.Primitive(0)); ok == nil || len(ok.Value) != 0 {
 		return errors.New("card did not verify polling response")
 	}
-	retry := reply.Signed6.First(bertlv.ContextSpecific.Constructed(0))
+	retry := reply.signed.First(bertlv.ContextSpecific.Constructed(0))
 	var delay int
 	if err := retry.First(bertlv.ContextSpecific.Primitive(0)).UnmarshalValue(wire.UnmarshalInt(&delay)); err != nil {
 		return err
@@ -366,7 +366,7 @@ func (c *Client) waitForTransfer(ctx context.Context, addr *url.URL, reply *sgp2
 			return ctx.Err()
 		case <-timer.C:
 		}
-		resp, err := sgp22.InvokeHTTP(c.HTTP, addr, &sgp22v3.ES9CheckProgressRequest{SessionID: sid.Value})
+		resp, err := sgp22.InvokeHTTP(session.client.HTTP, session.address, &sgp22v3.ES9CheckProgressRequest{SessionID: sid.Value})
 		if err != nil {
 			return err
 		}

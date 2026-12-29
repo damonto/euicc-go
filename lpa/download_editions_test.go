@@ -145,22 +145,19 @@ func TestV2AuthenticationPreservesCallerRequest(t *testing.T) {
 	f := newV2DownloadFixture(t, false)
 	client := f.client()
 	address := &url.URL{Scheme: "https", Host: "dp.example"}
-	init, err := client.InitiateAuthentication(address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := init.CardRequest()
-	req.IMEI, err = sgp22v3.NewIMEI("356938035643809")
+	device := DeviceInfo{IMEI: "356938035643809", Capabilities: sgp22.DeviceCapabilities{
+		Releases: map[sgp22.Capability][3]byte{sgp22.NR5GC: {3, 0, 0}},
+	}}
+	req, err := client.authenticationRequest(address, "", "", device, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := bytes.Clone(req.IMEI)
-	req.Capabilities.Releases = map[sgp22.Capability][3]byte{sgp22.NR5GC: {3, 0, 0}}
-	resp, err := client.AuthenticateClient(address, req)
+	resp, err := req.authenticate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if init.LPARSPCapability != nil || resp.ServerCapabilities != nil || !slices.Equal(resp.CardCapabilities, init.CardCapabilities) {
+	if req.LPARSPCapability != nil || resp.serverCaps != nil || !slices.Equal(resp.cardCaps, req.session.cardCaps) {
 		t.Fatal("unexpected v2 session capabilities")
 	}
 	if _, ok := req.Capabilities.Releases[sgp22.NR5GC]; !ok || !bytes.Equal(req.IMEI, original) {
@@ -206,9 +203,9 @@ func TestV2RejectsV3OperationsBeforeIO(t *testing.T) {
 			t.Errorf("got %v, want ErrV3Required", err)
 		}
 	}
-	_, err := c.Discovery(ctx, nil, DeviceInfo{}, "")
+	_, err := c.ProcessManagementEvent(ctx, sgp22.EventEntry{EventID: "event"}, &DownloadOptions{}, RPMOptions{})
 	check(err)
-	_, _, err = c.ProcessEvent(ctx, sgp22v3.EventEntry{EventID: "event"}, &DownloadOptions{})
+	_, _, err = c.ProcessEvent(ctx, sgp22.EventEntry{EventID: "event", EventType: 1}, &DownloadOptions{})
 	check(err)
 	_, err = c.RunRPM(ctx, nil, RPMOptions{})
 	check(err)
@@ -233,6 +230,94 @@ func TestV2DownloadWithRPMOptions(t *testing.T) {
 	result, err := f.client().DownloadProfileWithRPM(t.Context(), nil, f.options(), RPMOptions{})
 	if err != nil || result == nil || result.Installation == nil || len(result.RPM) != 0 || f.notifications != 1 {
 		t.Fatalf("result=%v notifications=%d err=%v", result, f.notifications, err)
+	}
+}
+
+func TestV2CascadedDiscovery(t *testing.T) {
+	f := newV2DownloadFixture(t, true)
+	f.cascade, f.unsignedEvent = true, true
+	client, opts := f.client(), f.options()
+	address := &url.URL{Scheme: "https", Host: "root.example"}
+	events, err := client.Discovery(t.Context(), address, opts.Device, "")
+	if err != nil || len(events) != 1 || events[0].EventID != "ALT" || events[0].Address != "alt.example" || events[0].EventType != 0 {
+		t.Fatalf("root events=%v err=%v", events, err)
+	}
+	events, result, err := client.ProcessEvent(t.Context(), *events[0], opts)
+	if err != nil || result != nil || len(events) != 1 || f.requestedBPP {
+		t.Fatalf("cascade events=%v result=%v err=%v", events, result, err)
+	}
+	events, result, err = client.ProcessEvent(t.Context(), *events[0], opts)
+	if err != nil || result == nil || events != nil || !slices.Equal(f.matchingIDs, []string{"", "ALT", "DOWNLOAD"}) {
+		t.Fatalf("result=%v matching IDs=%v err=%v", result, f.matchingIDs, err)
+	}
+}
+
+func TestV2DownloadAcceptsLegacyIMEI(t *testing.T) {
+	f := newV2DownloadFixture(t, true)
+	opts := f.options()
+	opts.Device = DeviceInfo{IMEI: "356938035643808"}
+	receipt, err := f.client().DownloadProfile(t.Context(), nil, opts)
+	if err != nil || receipt == nil {
+		t.Fatalf("v2 download receipt=%v err=%v", receipt, err)
+	}
+	encoded := f.authAPDU.Select(constructed(0), constructed(1), primitive(2))
+	want := []byte{0x53, 0x96, 0x83, 0x30, 0x65, 0x34, 0x08, 0x8f}
+	if encoded == nil || !bytes.Equal(encoded.Value, want) {
+		t.Fatalf("v2 IMEI = %v, want %x", encoded, want)
+	}
+	if _, err := opts.Device.identifier(V3); err == nil {
+		t.Fatal("v3 accepted an incorrect IMEI check digit")
+	}
+}
+
+func TestV2DiscoveryEventResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		edit      func(map[string]any)
+		wantCount int
+		wantError bool
+	}{
+		{"empty list", func(reply map[string]any) { reply["eventEntries"] = []sgp22.DiscoveryRecord{} }, 0, false},
+		{"v2 record with an extra field", func(reply map[string]any) {
+			reply["eventEntries"] = []map[string]any{{
+				"eventId": "event", "rspServerAddress": "dp.example", "eventType": "vendor extension",
+			}}
+		}, 1, false},
+		{"wrong transaction", func(reply map[string]any) { reply["transactionId"] = "02" }, 0, true},
+		{"missing list", func(reply map[string]any) { delete(reply, "eventEntries") }, 0, true},
+		{"missing event ID", func(reply map[string]any) {
+			reply["eventEntries"] = []sgp22.EventEntry{{Address: "dp.example"}}
+		}, 0, true},
+		{"invalid address", func(reply map[string]any) {
+			reply["eventEntries"] = []sgp22.EventEntry{{EventID: "event", Address: "dp.example/path"}}
+		}, 0, true},
+		{"mixed response", func(reply map[string]any) { reply["smdsSignature2"] = signature() }, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newV2DownloadFixture(t, true)
+			f.cascade, f.unsignedEvent, f.editEventReply = true, true, tc.edit
+			address := &url.URL{Scheme: "https", Host: "root.example"}
+			events, err := f.client().Discovery(t.Context(), address, f.options().Device, "")
+			if tc.wantError {
+				if err == nil || events != nil || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonUndefined}) {
+					t.Fatalf("events=%v err=%v cancel=%v", events, err, f.cancellations)
+				}
+			} else if err != nil || events == nil || len(events) != tc.wantCount {
+				t.Fatalf("events=%v err=%v", events, err)
+			} else if len(events) == 1 && (events[0].EventID != "event" || events[0].Address != "dp.example" || events[0].EventType != 0) {
+				t.Fatalf("unexpected v2 event: %+v", events[0])
+			}
+		})
+	}
+}
+
+func TestV2DownloadRejectsDiscoveryResponse(t *testing.T) {
+	f := newV2DownloadFixture(t, true)
+	f.cascade, f.unsignedEvent = true, true
+	code := &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "root.example"}}
+	result, err := f.client().DownloadProfile(t.Context(), code, f.options())
+	if err == nil || result != nil || f.requestedBPP {
+		t.Fatalf("result=%v requestedBPP=%v err=%v", result, f.requestedBPP, err)
 	}
 }
 
@@ -281,9 +366,9 @@ func TestAuthenticateClientRequiresCommonContextForICCID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.CardCapabilities[sgp22v3.RSPCommonAuthenticationV3] = false
+	req.session.cardCaps[sgp22v3.RSPCommonAuthenticationV3] = false
 	req.ICCID = make(sgp22.ICCID, 10)
-	if _, err := client.AuthenticateClient(address, req); err == nil || f.authAPDU != nil {
+	if _, err := req.authenticate(); err == nil || f.authAPDU != nil {
 		t.Fatalf("ICCID sent without common authentication support: err=%v auth=%v", err, f.authAPDU)
 	}
 }

@@ -15,10 +15,10 @@ type RPMOutcome struct {
 	Action   string
 	ICCID    string
 	Code     int
-	Profiles []*sgp22v3.ProfileInfo
+	Profiles []*sgp22.ProfileInfo
 }
 
-func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPMResult, *sgp22v3.PendingNotification, error) {
+func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPMResult, *sgp22.PendingNotification, error) {
 	signed := result.First(bertlv.ContextSpecific.Constructed(0))
 	if signed == nil {
 		failure := result.First(bertlv.ContextSpecific.Constructed(1))
@@ -37,14 +37,14 @@ func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPM
 	if err := data.First(bertlv.Universal.Primitive(6)).UnmarshalValue(&serverOID); err != nil {
 		return nil, nil, errors.New("invalid RPM receipt SM-DP+ OID")
 	}
-	var meta sgp22v3.NotificationMetadata
-	if err := meta.UnmarshalBERTLV(data.First(bertlv.ContextSpecific.Constructed(47))); err != nil {
+	var meta sgp22.NotificationMetadata
+	if err := meta.Decode(data.First(bertlv.ContextSpecific.Constructed(47)), sgp22.NotificationEventRPMResult); err != nil {
 		return nil, nil, err
 	}
-	if meta.ProfileManagementOperation != sgp22v3.NotificationEventRPMResult || len(meta.ICCID) != 0 {
+	if meta.ProfileManagementOperation != sgp22.NotificationEventRPMResult || len(meta.ICCID) != 0 {
 		return nil, nil, errors.New("invalid RPM receipt metadata")
 	}
-	pending := &sgp22v3.PendingNotification{Notification: &meta, PendingNotification: bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1), signed.Children...)}
+	pending := &sgp22.PendingNotification{Notification: &meta, PendingNotification: bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1), signed.Children...)}
 	raw, err := result.Bytes()
 	if err != nil {
 		return nil, nil, err
@@ -94,7 +94,7 @@ func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPM
 					if err = profiles.UnmarshalBERTLV(response); err != nil {
 						return out, nil, err
 					}
-					outcome.Profiles = profiles.ProfileList
+					outcome.Profiles = commonProfiles(profiles.ProfileList)
 				}
 			default:
 				return out, nil, sgp22.ErrUnexpectedTag

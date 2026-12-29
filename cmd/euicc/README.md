@@ -72,6 +72,8 @@ the subcommand when multiple devices are present.
 euicc --identity "$TAC" profile download --default
 euicc --identity "$TAC" profile download --smdp "$HOST" --activation-code "$MATCHING_ID"
 euicc --identity "$TAC" profile download --activation-code "$LPA_CODE" --confirmation-code "$CONFIRMATION_CODE"
+euicc --identity "$TAC" discovery list --json
+euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID"
 euicc --rsp-version v3 --identity "$TAC" discovery list --json
 euicc --rsp-version v3 --identity "$TAC" discovery process "$HOST" "$EVENT_ID" "$SOURCE_OID" "$EVENT_TYPE"
 euicc --rsp-version v3 --identity "$TAC" profile recover "$DELETED_ICCID"

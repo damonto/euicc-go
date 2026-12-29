@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type statusReply string
@@ -17,7 +16,7 @@ func (r statusReply) SendRequest(_ *url.URL, _, response any) error {
 }
 
 func TestInvokeHTTPServerError(t *testing.T) {
-	req := new(sgp22v3.ES9InitiateAuthenticationRequest)
+	req := new(sgp22.InitiateAuthenticationRequest)
 	addr := &url.URL{Scheme: "https", Host: "dp.example"}
 	reply := statusReply(`{"header":{"functionExecutionStatus":{"status":"Failed","statusCodeData":{"subjectIdentifier":"profile","subjectCode":"8.1","reasonCode":"4.8","message":"storage full"}}}}`)
 	_, err := sgp22.InvokeHTTP(reply, addr, req)

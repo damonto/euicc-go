@@ -35,7 +35,7 @@ func TestSignedDERForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result ES9AuthenticateClientResponse
+	var result sgp22.AuthenticateClientResponse
 	if err := json.Unmarshal(input, &result); err == nil {
 		t.Fatal("accepted noncanonical signed payload")
 	}
@@ -76,37 +76,19 @@ func TestSignedEventProfileSelection(t *testing.T) {
 			fields = append(fields, bertlv.NewValue(octets, []byte(salt)))
 		}
 		fields = append(fields, bertlv.NewValue(bertlv.ContextSpecific.Primitive(17), []byte("Operator")), bertlv.NewChildren(sgp22.TagProfileOwner, bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{0x42, 0xf6, 0x18})))
-		var e EventEntry
-		if err := e.decodeOptionalFields(fields); err != nil {
+		var e sgp22.EventEntry
+		if err := decodeEventFields(&e, fields); err != nil {
 			t.Fatal(err)
 		}
 		if !e.MatchesICCID(id) || e.MatchesICCID(other) || e.ServiceProviderName != "Operator" || e.OperatorID.MCC() != "246" {
 			t.Fatalf("event %+v", e)
 		}
 	}
-	var e EventEntry
+	var e sgp22.EventEntry
 	if !e.MatchesICCID(other) {
 		t.Fatal("unrestricted event did not match")
 	}
-	if err := e.decodeOptionalFields([]*bertlv.TLV{bertlv.NewValue(bertlv.Universal.Primitive(4), []byte("01234567"))}); err == nil {
+	if err := decodeEventFields(&e, []*bertlv.TLV{bertlv.NewValue(bertlv.Universal.Primitive(4), []byte("01234567"))}); err == nil {
 		t.Fatal("salt without hashed ICCIDs accepted")
-	}
-}
-
-func TestServerCannotSetLocalCapabilities(t *testing.T) {
-	var init ES9InitiateAuthenticationResponse
-	if err := json.Unmarshal([]byte(`{"CardCapabilities":[true],"LPARSPCapability":"hQICxA=="}`), &init); err != nil {
-		t.Fatal(err)
-	}
-	req := init.CardRequest()
-	if req.CardCapabilities != nil || req.LPARSPCapability != nil {
-		t.Fatal("server supplied card or LPA capabilities")
-	}
-	reply := req.CardResponse().RemoteResponse()
-	if err := json.Unmarshal([]byte(`{"CardCapabilities":[true],"ServerCapabilities":[true]}`), reply); err != nil {
-		t.Fatal(err)
-	}
-	if reply.CardCapabilities != nil || reply.ServerCapabilities != nil {
-		t.Fatal("server supplied unverified session capabilities")
 	}
 }

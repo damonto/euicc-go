@@ -24,21 +24,31 @@ func (n *NotificationEvent) UnmarshalBinary(data []byte) error {
 }
 func (n NotificationEvent) MarshalBinary() ([]byte, error) { return sgp22.EncodeNotificationEvent(n) }
 
-type NotificationConfiguration = sgp22.NotificationConfiguration[NotificationEvent]
-type NotificationConfigurationInfo = sgp22.NotificationConfigurationInfo[NotificationEvent]
-type NotificationMetadata = sgp22.NotificationMetadata[NotificationEvent]
-type PendingNotification sgp22.PendingNotification[NotificationEvent]
+type NotificationConfigurationInfo sgp22.NotificationConfigurationInfo
+type NotificationMetadata sgp22.NotificationMetadata
+
+func (n *NotificationConfigurationInfo) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return (*sgp22.NotificationConfigurationInfo)(n).Decode(tlv, sgp22.NotificationEventRPMResult)
+}
+
+func (n *NotificationMetadata) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return (*sgp22.NotificationMetadata)(n).Decode(tlv, sgp22.NotificationEventRPMResult)
+}
+
+func (n *NotificationMetadata) Tag() bertlv.Tag { return (*sgp22.NotificationMetadata)(n).Tag() }
+
+type PendingNotification sgp22.PendingNotification
 
 func (p *PendingNotification) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if tlv == nil || !tlv.Tag.Equal(bertlv.ContextSpecific.Constructed(1)) {
-		return (*sgp22.PendingNotification[NotificationEvent])(p).UnmarshalBERTLV(tlv)
+		return (*sgp22.PendingNotification)(p).Decode(tlv, sgp22.NotificationEventRPMResult)
 	}
 	sig := tlv.First(bertlv.ContextSpecific.Primitive(1))
 	if sig == nil || len(sig.Value) != 64 {
 		return sgp22.ErrUnexpectedTag
 	}
-	var metadata NotificationMetadata
-	if err := metadata.UnmarshalBERTLV(tlv.Select(bertlv.ContextSpecific.Constructed(0), metadata.Tag())); err != nil {
+	var metadata sgp22.NotificationMetadata
+	if err := metadata.Decode(tlv.Select(bertlv.ContextSpecific.Constructed(0), metadata.Tag()), sgp22.NotificationEventRPMResult); err != nil {
 		return err
 	}
 	*p = PendingNotification{PendingNotification: tlv, Notification: &metadata}
@@ -47,10 +57,7 @@ func (p *PendingNotification) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 
 // InstallationResult returns the queued profile installation result, if present.
 func (p PendingNotification) InstallationResult() (*LoadBoundProfilePackageResponse, error) {
-	if raw := p.PendingNotification; raw != nil && raw.Tag.Equal(bertlv.ContextSpecific.Constructed(1)) {
-		return nil, nil
-	}
-	result, err := sgp22.PendingNotification[NotificationEvent](p).InstallationResult()
+	result, err := sgp22.PendingNotification(p).InstallationResult()
 	if result == nil {
 		return nil, err
 	}

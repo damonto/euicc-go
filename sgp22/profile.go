@@ -9,7 +9,7 @@ import (
 	"github.com/damonto/euicc-go/bertlv/primitive"
 )
 
-type ProfileInfo[E NotificationEventCode] struct {
+type ProfileInfo struct {
 	ICCID                         ICCID
 	ISDPAID                       ISDPAID
 	ProfileState                  ProfileState
@@ -20,23 +20,29 @@ type ProfileInfo[E NotificationEventCode] struct {
 	Icon                          ProfileIcon
 	ProfileClass                  ProfileClass
 	ProfileOwner                  OperatorId
-	NotificationConfigurationInfo NotificationConfigurationInfo[E]
+	NotificationConfigurationInfo NotificationConfigurationInfo
 	SMDPProprietaryData           *DPProprietaryData
 	ProfilePolicyRules            ProfilePolicyRules
 	ServiceSpecificData           []VendorExtension
 	NonStoredServiceSpecificData  []VendorExtension
+	V3                            ProfileV3Fields
 	presentFields                 map[string]bool
 }
 
 // HasField reports whether the source metadata actually contained the tag,
 // including optional fields whose decoded value is empty or zero.
-func (p ProfileInfo[E]) HasField(tag bertlv.Tag) bool { return p.presentFields[string(tag)] }
+func (p ProfileInfo) HasField(tag bertlv.Tag) bool { return p.presentFields[string(tag)] }
 
-func (p *ProfileInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+func (p *ProfileInfo) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return p.Decode(tlv, NotificationEventDelete)
+}
+
+// Decode reads profile data with the notification events allowed by the protocol edition.
+func (p *ProfileInfo) Decode(tlv *bertlv.TLV, maxEvent NotificationEvent) error {
 	if tlv == nil {
 		return ErrUnexpectedTag
 	}
-	parsed := ProfileInfo[E]{
+	parsed := ProfileInfo{
 		ProfileState: ProfileStateUnknown,
 		ProfileClass: ProfileClassUnknown,
 		IconType:     ProfileIconTypeUnknown,
@@ -54,7 +60,7 @@ func (p *ProfileInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 		if field == nil || parsed.HasField(field.Tag) {
 			continue
 		}
-		if err := parsed.unmarshalField(field); err != nil {
+		if err := parsed.unmarshalField(field, maxEvent); err != nil {
 			return err
 		}
 		parsed.presentFields[string(field.Tag)] = true
@@ -63,7 +69,7 @@ func (p *ProfileInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	return nil
 }
 
-func (p *ProfileInfo[E]) unmarshalField(field *bertlv.TLV) error {
+func (p *ProfileInfo) unmarshalField(field *bertlv.TLV, maxEvent NotificationEvent) error {
 	switch {
 	case field.Tag.Equal(TagICCID):
 		p.ICCID = field.Value
@@ -88,7 +94,7 @@ func (p *ProfileInfo[E]) unmarshalField(field *bertlv.TLV) error {
 	case field.Tag.Equal(TagProfileOwner):
 		return p.ProfileOwner.UnmarshalBERTLV(field)
 	case field.Tag.Equal(TagNotificationConfigurationInfo):
-		return p.NotificationConfigurationInfo.UnmarshalBERTLV(field)
+		return p.NotificationConfigurationInfo.Decode(field, maxEvent)
 	case field.Tag.Equal(TagSMDPProprietaryData):
 		p.SMDPProprietaryData = new(DPProprietaryData)
 		return p.SMDPProprietaryData.UnmarshalBERTLV(field)
@@ -104,7 +110,7 @@ func (p *ProfileInfo[E]) unmarshalField(field *bertlv.TLV) error {
 	return nil
 }
 
-func (*ProfileInfo[E]) Tag() bertlv.Tag { return bertlv.Private.Constructed(3) }
+func (*ProfileInfo) Tag() bertlv.Tag { return bertlv.Private.Constructed(3) }
 
 type ProfileState int8
 

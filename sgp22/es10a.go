@@ -26,6 +26,21 @@ type EuiccConfiguredAddressesResponse struct {
 	RootSMDSAddress    string
 }
 
+// ConfiguredAddresses describes the service addresses and CI configuration
+// reported by the eUICC.
+type ConfiguredAddresses struct {
+	DefaultSMDPAddress          string
+	RootSMDSAddress             string
+	AdditionalRootSMDSAddresses []string
+	AllowedCIPKID               []byte
+	CIList                      []ConfiguredCI
+}
+
+type ConfiguredCI struct {
+	KeyID []byte
+	Name  string
+}
+
 func (r *EuiccConfiguredAddressesResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if tlv == nil || !tlv.Tag.If(bertlv.ContextSpecific, bertlv.Constructed, 60) {
 		return ErrUnexpectedTag

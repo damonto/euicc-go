@@ -10,18 +10,8 @@ import (
 
 var TagRPMConfiguration = bertlv.ContextSpecific.Constructed(26)
 
-type RPMConfiguration struct {
-	ManagingDPs     []ManagingDP
-	PollingAddress  string
-	AllowedCI       []byte
-	ProfileOwnerOID string
-}
-
-type ManagingDP struct {
-	OID          string
-	Operations   sgp22.CapabilityBits
-	MetadataTags []bertlv.Tag
-}
+type RPMConfiguration = sgp22.RPMConfiguration
+type ManagingDP = sgp22.ManagingDP
 
 func decodeRPMConfig(field *bertlv.TLV) (*RPMConfiguration, error) {
 	if len(field.Children) < 2 || len(field.Children) > 4 {

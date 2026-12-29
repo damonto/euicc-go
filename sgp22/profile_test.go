@@ -10,7 +10,7 @@ import (
 
 func TestProfileInfoUnmarshalAllowsMissingOptionalFields(t *testing.T) {
 	tlv := bertlv.NewChildren(bertlv.Private.Constructed(3))
-	profile := new(ProfileInfo[NotificationEvent])
+	profile := new(ProfileInfo)
 
 	if err := profile.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -34,7 +34,7 @@ func TestProfileInfoUnmarshalAuthenticateClientProfileMetadata(t *testing.T) {
 	if err := tlv.UnmarshalText([]byte("vyWBjVoKmFgyJCBCSCZpZJEGQ01MSU5LkgdDTUlfR0RTthowGIACBHCBEmNvbnN1bWVyLnJzcC53b3JsZLcdgANU9CGBCv////////////+CCv////////////+/djLiMOEiwSA6yVumdHCV8I0+WJoSqtB4vuLOqh4/PnGVvchLJYeB2OMK2wgAAAAAAAAAAQ==")); err != nil {
 		t.Fatalf("TLV.UnmarshalText() error = %v", err)
 	}
-	profile := new(ProfileInfo[NotificationEvent])
+	profile := new(ProfileInfo)
 
 	if err := profile.UnmarshalBERTLV(&tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -69,7 +69,7 @@ func TestProfileInfoUnmarshalAdditionalOptionalFields(t *testing.T) {
 		bertlv.NewChildren(TagSMDPProprietaryData, bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{42, 3})),
 		bertlv.NewChildren(TagServiceSpecificData),
 	)
-	profile := new(ProfileInfo[NotificationEvent])
+	profile := new(ProfileInfo)
 
 	if err := profile.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -91,7 +91,7 @@ func TestProfileInfoUnmarshalOptionalProfileClassAllowsSignExtendedInt(t *testin
 		bertlv.Private.Constructed(3),
 		bertlv.NewValue(TagProfileClass, []byte{0x00, 0x01}),
 	)
-	profile := new(ProfileInfo[NotificationEvent])
+	profile := new(ProfileInfo)
 
 	if err := profile.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -121,7 +121,7 @@ func TestNotificationConfigurationInfoUnmarshal(t *testing.T) {
 			bertlv.NewValue(bertlv.ContextSpecific.Primitive(1), []byte("example.com")),
 		),
 	)
-	info := new(NotificationConfigurationInfo[NotificationEvent])
+	info := new(NotificationConfigurationInfo)
 
 	if err := info.UnmarshalBERTLV(tlv); err != nil {
 		t.Fatalf("UnmarshalBERTLV() error = %v", err)
@@ -145,7 +145,7 @@ func TestNotificationConfigurationInfoUnmarshalMissingFieldDoesNotPanic(t *testi
 			bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{0x04, 0x80}),
 		),
 	)
-	info := new(NotificationConfigurationInfo[NotificationEvent])
+	info := new(NotificationConfigurationInfo)
 
 	if err := info.UnmarshalBERTLV(tlv); !errors.Is(err, ErrUnexpectedTag) {
 		t.Errorf("UnmarshalBERTLV() error = %v, want unexpected tag", err)
@@ -161,7 +161,7 @@ func TestVendorProfileMetadata(t *testing.T) {
 	}
 	meta := children(constructed(37), value(TagICCID, make([]byte, 10)), value(TagProfileName, nil), value(TagServiceProviderName, nil),
 		children(TagServiceSpecificData, entry(3, 0xaa), entry(4, 0xbb)), children(TagNonStoredServiceSpecificData, entry(5, 0xcc)))
-	var profile ProfileInfo[NotificationEvent]
+	var profile ProfileInfo
 	if err := profile.UnmarshalBERTLV(meta); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestProfileInfoReusedAcrossResponses(t *testing.T) {
 		bertlv.NewValue(TagProfileName, []byte("duplicate")),
 		bertlv.NewValue(unknown, nil),
 	)
-	var profile ProfileInfo[NotificationEvent]
+	var profile ProfileInfo
 	if err := profile.UnmarshalBERTLV(listed); err != nil {
 		t.Fatal(err)
 	}

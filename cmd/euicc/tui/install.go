@@ -7,7 +7,7 @@ import (
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 type installPage uint8
@@ -41,7 +41,7 @@ type installFlow struct {
 	stage                                                       lpa.DownloadStage
 	host                                                        string
 	device                                                      lpa.DeviceInfo
-	events                                                      []sgp22v3.EventEntry
+	events                                                      []sgp22.EventEntry
 	cursor                                                      int
 	job                                                         *installJob
 	prompt                                                      installPrompt
@@ -173,10 +173,10 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if f.page == identityPage && k == "f2" && m.target.MEP == iso7816.SEP {
-		if f.device.Capabilities.FormFactor == 0 {
-			f.device.Capabilities.FormFactor = 1
+		if f.device.Capabilities.V3.FormFactor == 0 {
+			f.device.Capabilities.V3.FormFactor = 1
 		} else {
-			f.device.Capabilities.FormFactor = 0
+			f.device.Capabilities.V3.FormFactor = 0
 		}
 		return nil
 	}
@@ -261,7 +261,7 @@ func (m *model) installSubmit() tea.Cmd {
 			return nil
 		}
 		f.activation = ac
-		return m.runInstall(sgp22v3.EventEntry{})
+		return m.runInstall(sgp22.EventEntry{})
 	case destinationEIDPage:
 		if f.input != "" && (len(f.input) != 32 || strings.Trim(f.input, "0123456789") != "") {
 			f.status = "Enter a 32-digit EID or leave blank."
@@ -288,14 +288,14 @@ func (m *model) installSubmit() tea.Cmd {
 	case serverPage:
 		f.server = strings.TrimSpace(f.input)
 	case identityPage:
-		device, err := app.ParseDeviceInfo(f.input)
+		device, err := app.ParseDeviceInfo(f.input, m.version)
 		if err != nil {
 			f.status = err.Error()
 			return nil
 		}
-		device.Capabilities.FormFactor = f.device.Capabilities.FormFactor
+		device.Capabilities.V3.FormFactor = f.device.Capabilities.V3.FormFactor
 		f.device = device
-		return m.runInstall(sgp22v3.EventEntry{})
+		return m.runInstall(sgp22.EventEntry{})
 	case codePage:
 		if f.input == "" {
 			f.status = "Enter the operator confirmation code."

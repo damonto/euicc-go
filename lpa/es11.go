@@ -12,25 +12,33 @@ import (
 )
 
 // Discovery queries one SM-DS. Use an empty event ID for the root SM-DS.
-func (c Client) Discovery(ctx context.Context, address *url.URL, device DeviceInfo, eventID string) ([]*sgp22v3.EventEntry, error) {
-	if err := c.requireV3(ctx); err != nil {
+func (c Client) Discovery(ctx context.Context, address *url.URL, device DeviceInfo, eventID string) ([]*sgp22.EventEntry, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	c.HTTP = c.HTTP.WithContext(ctx)
-	resp, err := c.authenticateEvent(address, device, sgp22v3.EventEntry{EventID: eventID}, nil, "")
+	resp, err := c.authenticateEvent(address, device, sgp22.EventEntry{EventID: eventID}, nil, "")
 	if err != nil {
 		return nil, err
 	}
-	if resp.Kind != sgp22v3.AuthenticationEvents {
-		return nil, c.session(address, resp).cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("expected SM-DS event list"))
+	events, ok := resp.operation.(discoveryEvents)
+	if !ok {
+		reason := sgp22.CancelSessionReasonUndefined
+		if c.version == V3 {
+			reason = sgp22v3.CancelSessionReasonSessionAborted
+		}
+		return nil, resp.cancel(reason, errors.New("expected SM-DS event list"))
 	}
-	return resp.EventEntries, nil
+	return events, nil
 }
 
-func (c *Client) authenticateEvent(address *url.URL, device DeviceInfo, event sgp22v3.EventEntry, iccid sgp22.ICCID, allowedCI string) (*sgp22v3.ES9AuthenticateClientResponse, error) {
+func (c *Client) authenticateEvent(address *url.URL, device DeviceInfo, event sgp22.EventEntry, iccid sgp22.ICCID, allowedCI string) (*authenticatedSession, error) {
 	req, err := c.authenticationRequest(address, "", event.EventID, device, allowedCI)
 	if err != nil {
 		return nil, err
+	}
+	if c.version == V2 {
+		return req.authenticateDiscoveryV2()
 	}
 	req.ICCID = iccid
 	req.Operation = 3
@@ -49,13 +57,13 @@ func (c *Client) authenticateEvent(address *url.URL, device DeviceInfo, event sg
 		}
 		req.MatchingIDSource = bertlv.NewValue(bertlv.ContextSpecific.Primitive(2), raw)
 	}
-	return c.authenticate(address, req)
+	return req.authenticate()
 }
 
 // ProcessEvent contacts one selected discovery event. An SM-DS returns further
 // entries for the caller to select. An SM-DP+ returns the installation outcome.
-func (c Client) ProcessEvent(ctx context.Context, event sgp22v3.EventEntry, opts *DownloadOptions) ([]*sgp22v3.EventEntry, *sgp22v3.LoadBoundProfilePackageResponse, error) {
-	result, err := c.processManagementEvent(ctx, event, opts, nil)
+func (c Client) ProcessEvent(ctx context.Context, event sgp22.EventEntry, opts *DownloadOptions) ([]*sgp22.EventEntry, *sgp22.LoadBoundProfilePackageResponse, error) {
+	result, err := c.processEvent(ctx, event, opts, nil)
 	if result == nil {
 		return nil, nil, err
 	}
@@ -65,20 +73,26 @@ func (c Client) ProcessEvent(ctx context.Context, event sgp22v3.EventEntry, opts
 // ManagementEventResult is the outcome from the authenticated event recipient.
 // A signed installation or RPM result may be returned with a notification error.
 type ManagementEventResult struct {
-	Events       []*sgp22v3.EventEntry
-	Installation *sgp22v3.LoadBoundProfilePackageResponse
+	Events       []*sgp22.EventEntry
+	Installation *sgp22.LoadBoundProfilePackageResponse
 	RPM          []RPMResult
 }
 
 // ProcessManagementEvent accepts signed events for either download or RPM,
 // including an intermediate event from a cascaded SM-DS.
-func (c Client) ProcessManagementEvent(ctx context.Context, event sgp22v3.EventEntry, opts *DownloadOptions, rpm RPMOptions) (*ManagementEventResult, error) {
-	return c.processManagementEvent(ctx, event, opts, &rpm)
-}
-
-func (c Client) processManagementEvent(ctx context.Context, event sgp22v3.EventEntry, opts *DownloadOptions, rpm *RPMOptions) (*ManagementEventResult, error) {
+func (c Client) ProcessManagementEvent(ctx context.Context, event sgp22.EventEntry, opts *DownloadOptions, rpm RPMOptions) (*ManagementEventResult, error) {
 	if err := c.requireV3(ctx); err != nil {
 		return nil, err
+	}
+	return c.processEvent(ctx, event, opts, &rpm)
+}
+
+func (c Client) processEvent(ctx context.Context, event sgp22.EventEntry, opts *DownloadOptions, rpm *RPMOptions) (*ManagementEventResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.version == V2 && (event.EventType != 0 || event.SourceOID != "" || len(event.HashedICCIDs) != 0) {
+		return nil, ErrV3Required
 	}
 	if opts == nil || event.EventID == "" {
 		return nil, errors.New("event ID and download options required")
@@ -92,52 +106,32 @@ func (c Client) processManagementEvent(ctx context.Context, event sgp22v3.EventE
 	if err != nil {
 		return nil, err
 	}
-	session := c.session(address, resp)
-	switch resp.Kind {
-	case sgp22v3.AuthenticationEvents:
-		return &ManagementEventResult{Events: resp.EventEntries}, nil
-	case sgp22v3.AuthenticationDownload:
+	switch operation := resp.operation.(type) {
+	case discoveryEvents:
+		return &ManagementEventResult{Events: operation}, nil
+	case downloadAuthorization:
 		if event.EventType == 2 {
-			return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("RPM event returned a profile download"))
+			return nil, resp.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("RPM event returned a profile download"))
 		}
-		return c.completeManagedDownload(ctx, address, opts, resp, false, rpm)
-	case sgp22v3.AuthenticationRPM:
+		return resp.completeManagedDownload(ctx, opts, operation, false, rpm)
+	case rpmAuthorization:
 		if event.EventType == 1 || rpm == nil {
-			return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("event requires RPM options"))
+			return nil, resp.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("event requires RPM options"))
 		}
 		rpmOpts := *rpm
 		rpmOpts.Device = opts.Device
-		result, pending, err := c.executeRPM(ctx, address, resp, rpmOpts)
+		result, nextCI, err := resp.executeRPM(ctx, rpmOpts)
 		out := new(ManagementEventResult)
 		if result != nil {
 			out.RPM = append(out.RPM, *result)
 		}
-		if err != nil || !pending {
+		if err != nil || nextCI == "" {
 			return out, err
 		}
-		followups, err := c.RunRPM(ctx, &ActivationCode{SMDP: address, CIIndicator: resp.PendingRPMCI}, rpmOpts)
+		followups, err := c.RunRPM(ctx, &ActivationCode{SMDP: resp.address, CIIndicator: nextCI}, rpmOpts)
 		out.RPM = append(out.RPM, followups...)
 		return out, err
 	default:
-		return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("unsupported event response"))
+		return nil, resp.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("unsupported event response"))
 	}
-}
-
-// ErrFollowupRPM indicates the profile was installed and its receipt delivered
-// before the pending RPM session failed.
-var ErrFollowupRPM = errors.New("post-installation RPM failed")
-
-func (c Client) completeManagedDownload(ctx context.Context, address *url.URL, opts *DownloadOptions, resp *sgp22v3.ES9AuthenticateClientResponse, codeRequired bool, rpm *RPMOptions) (*ManagementEventResult, error) {
-	receipt, err := c.completeDownload(ctx, address, opts, resp, codeRequired)
-	result := &ManagementEventResult{Installation: receipt}
-	if err != nil || !receipt.RPMPending || rpm == nil {
-		return result, err
-	}
-	rpmOpts := *rpm
-	rpmOpts.Device = opts.Device
-	result.RPM, err = c.RunRPM(ctx, &ActivationCode{SMDP: address, CIIndicator: resp.PendingRPMCI}, rpmOpts)
-	if err != nil {
-		return result, errors.Join(ErrFollowupRPM, err)
-	}
-	return result, nil
 }

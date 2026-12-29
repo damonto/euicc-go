@@ -49,7 +49,7 @@ func (m *model) actions() []action {
 					return nil
 				}),
 				m.v3Action("u", "Run remote profile management…", func() tea.Cmd { m.startInstall(false); m.install.rpm = true; return nil }),
-				m.v3Action("s", "Discover profiles via SM-DS", func() tea.Cmd { return m.startInstall(true) }),
+				action{"s", "Discover profiles via SM-DS", func() tea.Cmd { return m.startInstall(true) }},
 				action{"n", "Pending notifications", m.showNotifications},
 				action{"i", "Card information", m.showCardInfo},
 			)

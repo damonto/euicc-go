@@ -43,6 +43,8 @@ type downloadFixture struct {
 	defaultAllowedCI   []byte
 	matchingSources    []uint64
 	unsignedEvent      bool
+	editEventReply     func(map[string]any)
+	editInitiateReply  func(map[string]any)
 	info2              []byte
 	info2Reads         int
 	initRequests       int
@@ -171,7 +173,7 @@ func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unm
 			break
 		}
 		reply = children(constructed(69), value(primitive(0), nil))
-	case *sgp22v3.PrepareDownloadRequest:
+	case *prepareDownloadRequest:
 		f.prepareCode = string(req.ConfirmationCode)
 		reply = children(constructed(33), children(constructed(0), signed, signature()))
 		if f.cardPrepareFails {
@@ -193,29 +195,32 @@ func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unm
 
 func (f *downloadFixture) checkInitiateAuthentication(body io.Reader) error {
 	dec := json.NewDecoder(body)
-	// A v2 request must omit lpaRspCapability entirely, even when null.
 	dec.DisallowUnknownFields()
-	var info1 []byte
+	var request struct {
+		sgp22.InitiateAuthenticationRequest
+		Capability json.RawMessage `json:"lpaRspCapability"`
+	}
+	if err := dec.Decode(&request); err != nil {
+		return err
+	}
+	if len(request.Challenge) != 16 || request.Address == "" {
+		return errors.New("missing challenge or server address")
+	}
 	if f.version == V2 {
-		var request sgp22v2.ES9InitiateAuthenticationRequest
-		if err := dec.Decode(&request); err != nil {
-			return err
+		// A v2 request must omit lpaRspCapability entirely, even when null.
+		if len(request.Capability) != 0 {
+			return errors.New("unexpected LPA capability in v2 initiateAuthentication")
 		}
-		if len(request.Challenge) != 16 || request.Address == "" {
-			return errors.New("missing v2 challenge or server address")
-		}
-		info1 = request.Info1
 	} else {
-		var request sgp22v3.ES9InitiateAuthenticationRequest
-		if err := dec.Decode(&request); err != nil {
+		var capability bertlv.TLV
+		if err := json.Unmarshal(request.Capability, &capability); err != nil {
 			return err
 		}
-		capability := request.LPARSPCapability
-		if !hasTag(capability, primitive(5)) || !bytes.Equal(capability.Value, []byte{2, 0xc4}) {
+		if !hasTag(&capability, primitive(5)) || !bytes.Equal(capability.Value, []byte{2, 0xc4}) {
 			return errors.New("missing or invalid LPA capability in v3 initiateAuthentication")
 		}
-		info1 = request.Info1
 	}
+	info1 := request.Info1
 	if f.expectedInfo1 != nil && bytes.Equal(info1, f.expectedInfo1) {
 		f.pinnedRequests++
 	} else if !bytes.Equal(info1, f.info1) {
@@ -273,15 +278,18 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		aki := append([]byte{0x30, 22, 0x80, 20}, make([]byte, 20)...)
 		authority := children(sequence, value(bertlv.Universal.Primitive(6), []byte{0x55, 0x1d, 0x23}), value(bertlv.Universal.Primitive(4), aki))
 		reply["serverCertificate"] = children(sequence, children(sequence, children(constructed(3), children(sequence, extension, authority))))
+		if f.editInitiateReply != nil {
+			f.editInitiateReply(reply)
+		}
 	case "authenticateClient":
 		if f.version == V2 {
-			var request sgp22v2.ES9AuthenticateClientRequest
+			var request sgp22.AuthenticateClientRequest
 			dec := json.NewDecoder(req.Body)
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&request); err != nil {
 				return nil, err
 			}
-			if !bytes.Equal(request.TransactionID, []byte{1}) || !hasTag(request.Response, constructed(56)) {
+			if !bytes.Equal(request.TransactionID, []byte{1}) || !hasTag(request.Response, constructed(56)) || request.DeleteNotificationForDC != nil {
 				return nil, errors.New("invalid v2 authenticateClient request")
 			}
 		}
@@ -299,7 +307,10 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			record := children(sequence, value(bertlv.Universal.Primitive(12), []byte(id)), value(bertlv.Universal.Primitive(12), []byte(next)), value(bertlv.Universal.Primitive(2), []byte{eventType}))
 			if f.unsignedEvent {
-				reply["eventEntries"] = []sgp22v3.EventEntry{{EventID: id, Address: next}}
+				reply["eventEntries"] = []sgp22.EventEntry{{EventID: id, Address: next}}
+				if f.editEventReply != nil {
+					f.editEventReply(reply)
+				}
 				break
 			}
 			eventTx := byte(1)
@@ -360,13 +371,13 @@ func (f *downloadFixture) client() *Client {
 }
 
 func (f *downloadFixture) options() *DownloadOptions {
-	return &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}, Confirm: func(context.Context, *sgp22v3.ProfileInfo, bool) error { return nil }, GetConfirmationCode: func(context.Context) (string, error) { return "1234", nil }}
+	return &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}, Confirm: func(context.Context, *sgp22.ProfileInfo, bool) error { return nil }, GetConfirmationCode: func(context.Context) (string, error) { return "1234", nil }}
 }
 
-func (f *downloadFixture) download() (*sgp22v3.LoadBoundProfilePackageResponse, error) {
+func (f *downloadFixture) download() (*sgp22.LoadBoundProfilePackageResponse, error) {
 	opts := f.options()
 	if f.confirmErr != nil {
-		opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, bool) error { return f.confirmErr }
+		opts.Confirm = func(context.Context, *sgp22.ProfileInfo, bool) error { return f.confirmErr }
 	}
 	return f.client().DownloadProfile(context.Background(), &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}, ConfirmationCodeRequired: true}, opts)
 }
@@ -449,7 +460,7 @@ func TestDownloadRetainsConfirmedServer(t *testing.T) {
 	f := newDownloadFixture(t)
 	code := ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}}
 	opts := f.options()
-	opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, bool) error {
+	opts.Confirm = func(context.Context, *sgp22.ProfileInfo, bool) error {
 		code.SMDP.Host = "next.example"
 		return nil
 	}
@@ -474,7 +485,7 @@ func TestConfirmUsesCallerContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	opts := f.options()
-	opts.Confirm = func(hookCtx context.Context, _ *sgp22v3.ProfileInfo, _ bool) error {
+	opts.Confirm = func(hookCtx context.Context, _ *sgp22.ProfileInfo, _ bool) error {
 		if _, ok := hookCtx.Deadline(); ok {
 			t.Fatal("unexpected library-imposed deadline")
 		}
@@ -526,7 +537,7 @@ func TestProcessEventOnProgressCancellation(t *testing.T) {
 	defer cancel()
 	opts := f.options()
 	opts.OnProgress = func(DownloadStage) { cancel() }
-	_, _, err := f.client().ProcessEvent(ctx, sgp22v3.EventEntry{Address: "dp.example", EventID: "event"}, opts)
+	_, _, err := f.client().ProcessEvent(ctx, sgp22.EventEntry{Address: "dp.example", EventID: "event"}, opts)
 	if !errors.Is(err, context.Canceled) || f.challenges != 0 {
 		t.Fatalf("err=%v challenges=%d", err, f.challenges)
 	}
@@ -535,8 +546,10 @@ func TestProcessEventOnProgressCancellation(t *testing.T) {
 func TestPrepareDownloadTransactionMismatch(t *testing.T) {
 	f := newDownloadFixture(t)
 	f.bppIDMismatch = true
-	request := &sgp22v3.PrepareDownloadRequest{TransactionID: []byte{1}}
-	pkg, err := f.client().PrepareDownload(&url.URL{Scheme: "https", Host: "dp.example"}, request)
+	id := []byte{1}
+	request := &prepareDownloadRequest{TransactionID: id}
+	session := rspSession{client: f.client(), address: &url.URL{Scheme: "https", Host: "dp.example"}, id: id}
+	pkg, err := session.fetchBoundProfilePackage(request)
 	if pkg != nil || !errors.Is(err, errBPPTransactionMismatch) {
 		t.Fatalf("pkg=%v err=%v", pkg, err)
 	}

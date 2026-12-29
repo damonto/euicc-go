@@ -7,11 +7,13 @@ import (
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-// EUICCConfiguredAddresses contains the configuration returned by ES10a.GetEuiccConfiguredData.
-type EUICCConfiguredAddresses = sgp22v3.EuiccConfiguredAddressesResponse
-
-func (c *Client) EUICCConfiguredAddresses() (*EUICCConfiguredAddresses, error) {
-	return sgp22.InvokeAPDU(c.APDU, new(sgp22v3.EuiccConfiguredAddressesRequest))
+// EUICCConfiguredAddresses reads the card's configured addresses and CI restrictions.
+func (c *Client) EUICCConfiguredAddresses() (*sgp22.ConfiguredAddresses, error) {
+	response, err := sgp22.InvokeAPDU(c.APDU, new(sgp22v3.EuiccConfiguredAddressesRequest))
+	if err != nil {
+		return nil, err
+	}
+	return &response.ConfiguredAddresses, nil
 }
 
 // SetDefaultDPAddress sets or clears the default SM-DP+ and its allowed CI.

@@ -31,8 +31,8 @@ type Session interface {
 	Recover(context.Context, string, *lpa.DownloadOptions, lpa.RPMOptions) (InstallResult, error)
 	SendNotifications(context.Context) error
 	Download(context.Context, string, *lpa.DownloadOptions, lpa.RPMOptions) (InstallResult, error)
-	DiscoverEvents(context.Context, string, lpa.DeviceInfo) ([]sgp22v3.EventEntry, error)
-	ProcessEvent(context.Context, sgp22v3.EventEntry, *lpa.DownloadOptions, lpa.RPMOptions) ([]sgp22v3.EventEntry, InstallResult, error)
+	DiscoverEvents(context.Context, string, lpa.DeviceInfo) ([]sgp22.EventEntry, error)
+	ProcessEvent(context.Context, sgp22.EventEntry, *lpa.DownloadOptions, lpa.RPMOptions) ([]sgp22.EventEntry, InstallResult, error)
 	Close() error
 }
 
@@ -73,9 +73,9 @@ func (s *cardSession) EID() (string, error) {
 	return fmt.Sprintf("%X", eid), nil
 }
 
-func profileInfo(p *sgp22v3.ProfileInfo) Profile {
+func profileInfo(p *sgp22.ProfileInfo) Profile {
 	return Profile{
-		Port: p.EnabledOnESIMPort, TransferSupported: p.DeviceChangeConfiguration != nil, ICCID: p.ICCID.String(), Name: p.ProfileName, Nickname: p.ProfileNickname,
+		Port: p.V3.EnabledOnESIMPort, TransferSupported: p.V3.DeviceChangeConfiguration != nil, ICCID: p.ICCID.String(), Name: p.ProfileName, Nickname: p.ProfileNickname,
 		Provider: p.ServiceProviderName, State: p.ProfileState.String(),
 		Class: p.ProfileClass.String(), ISDPAID: p.ISDPAID.String(),
 	}
@@ -93,7 +93,7 @@ func (s *cardSession) Profiles() ([]Profile, error) {
 	}
 	profiles := make([]Profile, 0, len(result.ProfileList))
 	for _, p := range result.ProfileList {
-		profiles = append(profiles, profileInfo(p))
+		profiles = append(profiles, profileInfo(&p.ProfileInfo))
 	}
 	return profiles, nil
 }
@@ -108,8 +108,8 @@ func (s *cardSession) Profile(iccid string) (Profile, error) {
 		return Profile{}, err
 	}
 	detail := profileInfo(p)
-	if p.RPMConfiguration != nil {
-		detail.RPMPollingAddress = p.RPMConfiguration.PollingAddress
+	if p.V3.RPMConfiguration != nil {
+		detail.RPMPollingAddress = p.V3.RPMConfiguration.PollingAddress
 	}
 	detail.Metadata = profileMetadata(p)
 	return detail, nil

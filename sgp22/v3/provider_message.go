@@ -7,11 +7,7 @@ import (
 	"github.com/damonto/euicc-go/sgp22"
 )
 
-// LocalisedTextMessage is the provider's message for the current consent request.
-type LocalisedTextMessage struct {
-	LanguageTag string
-	Message     string
-}
+type LocalisedTextMessage sgp22.LocalisedTextMessage
 
 func (m *LocalisedTextMessage) UnmarshalBERTLV(t *bertlv.TLV) error {
 	if t == nil || (!t.Tag.Equal(bertlv.ContextSpecific.Constructed(30)) && !t.Tag.Equal(bertlv.ContextSpecific.Constructed(1)) && !t.Tag.Equal(bertlv.Universal.Constructed(16))) {

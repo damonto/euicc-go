@@ -116,14 +116,26 @@ func TestProfileDetails(t *testing.T) {
 	list := children(constructed(0), entry)
 	card := &infoCard{reply: children(constructed(45), list)}
 	client := Client{APDU: card}
-	profile, err := client.ProfileDetails(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tagList := card.request.First(bertlv.Application.Primitive(28))
-	wantTags := "5a4f9f70909192939495b7ba9f24bf20b699b8bf22"
-	if tagList == nil || hex.EncodeToString(tagList.Value) != wantTags || !bytes.Equal(card.request.Select(constructed(0), sgp22.TagICCID).Value, id) {
-		t.Fatalf("unexpected profile detail request: %v", card.request)
+	var profile *sgp22.ProfileInfo
+	for _, tc := range []struct {
+		version Version
+		tags    string
+	}{
+		{V2, "5a4f9f70909192939495b7b699b8bf22"},
+		{V3, "5a4f9f70909192939495b7ba9f24bf20b699b8bf22"},
+	} {
+		client.version = tc.version
+		profile, err = client.ProfileDetails(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagList := card.request.First(bertlv.Application.Primitive(28))
+		if tagList == nil || hex.EncodeToString(tagList.Value) != tc.tags {
+			t.Fatalf("edition %d profile detail tags = %v, want %s", tc.version, tagList, tc.tags)
+		}
+		if criterion := card.request.Select(constructed(0), sgp22.TagICCID); criterion == nil || !bytes.Equal(criterion.Value, id) {
+			t.Fatalf("edition %d profile detail search criterion = %v", tc.version, criterion)
+		}
 	}
 	if !profile.HasField(sgp22.TagNickname) || profile.HasField(sgp22.TagProfileName) || profile.IconType != sgp22.ProfileIconTypeUnknown {
 		t.Fatalf("unexpected optional fields: %+v", profile)

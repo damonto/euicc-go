@@ -10,7 +10,6 @@ import (
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type deletionCard struct {
@@ -22,14 +21,14 @@ type deletionCard struct {
 
 func (c *deletionCard) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) error {
 	switch req := req.(type) {
-	case *sgp22v3.ProfileInfoListRequest:
+	case *sgp22.ProfileInfoListRequest[sgp22.ProfileInfo, *sgp22.ProfileInfo]:
 		fields := []*bertlv.TLV{bertlv.NewValue(sgp22.TagICCID, c.id)}
 		if c.state != nil {
 			fields = append(fields, bertlv.NewValue(sgp22.TagProfileState, c.state))
 		}
-		p := bertlv.NewChildren(new(sgp22v3.ProfileInfo).Tag(), fields...)
+		p := bertlv.NewChildren(new(sgp22.ProfileInfo).Tag(), fields...)
 		return res.UnmarshalBERTLV(bertlv.NewChildren(req.Tag(), bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), p)))
-	case *sgp22v3.ProfileOperationRequest:
+	case *sgp22.ProfileOperationRequest:
 		if req.Operation != sgp22.DeleteProfile || !bytes.Equal(req.Identifier.Value, c.id) {
 			return errors.New("unexpected write to card")
 		}
@@ -66,7 +65,7 @@ func TestDeleteRequiresCurrentDisabledState(t *testing.T) {
 
 func TestTerminalConsent(t *testing.T) {
 	calls := 0
-	opts, err := (&cardSession{}).terminalOptions(&lpa.DownloadOptions{Confirm: func(context.Context, *sgp22v3.ProfileInfo, bool) error { calls++; return lpa.ErrRejected }})
+	opts, err := (&cardSession{}).terminalOptions(&lpa.DownloadOptions{Confirm: func(context.Context, *sgp22.ProfileInfo, bool) error { calls++; return lpa.ErrRejected }})
 	if err != nil {
 		t.Fatal(err)
 	}

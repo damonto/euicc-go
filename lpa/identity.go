@@ -16,7 +16,7 @@ import (
 
 // checkIdentity validates serverSigned1 and returns the server capabilities
 // usable by this client. The eUICC verifies the signature in AuthenticateServer.
-func (c *Client) checkIdentity(r *sgp22v3.AuthenticateServerRequest, host, oid string) (sgp22.CapabilityBits, error) {
+func (c *Client) checkIdentity(r *serverAuthentication, host, oid string) (sgp22.CapabilityBits, error) {
 	address := r.Signed1.First(bertlv.ContextSpecific.Primitive(3))
 	id := r.Signed1.First(bertlv.ContextSpecific.Primitive(0))
 	if !hasTag(r.Signed1, bertlv.Universal.Constructed(16)) || id == nil || len(id.Value) == 0 || len(id.Value) > 16 || !bytes.Equal(id.Value, r.TransactionID) {
@@ -58,7 +58,7 @@ func (c *Client) checkIdentity(r *sgp22v3.AuthenticateServerRequest, host, oid s
 	return c.checkServerContext(r)
 }
 
-func (c *Client) checkServerContext(r *sgp22v3.AuthenticateServerRequest) (sgp22.CapabilityBits, error) {
+func (c *Client) checkServerContext(r *serverAuthentication) (sgp22.CapabilityBits, error) {
 	if r.Signed1.First(bertlv.ContextSpecific.Primitive(5)) != nil || r.Signed1.First(bertlv.ContextSpecific.Constructed(6)) != nil {
 		return nil, errors.New("invalid server context encoding")
 	}
@@ -93,7 +93,7 @@ func (c *Client) checkServerContext(r *sgp22v3.AuthenticateServerRequest) (sgp22
 		}
 		return nil, nil
 	}
-	if stapled != r.CardCapabilities.Has(sgp22v3.RSPCRLStapling) || stapled && !serverCaps.Has(sgp22v3.ServerCRLStapling) {
+	if stapled != r.session.cardCaps.Has(sgp22v3.RSPCRLStapling) || stapled && !serverCaps.Has(sgp22v3.ServerCRLStapling) {
 		return nil, errors.New("inconsistent session CRL stapling")
 	}
 	if stapled != (r.CRLList != nil) {
@@ -103,7 +103,7 @@ func (c *Client) checkServerContext(r *sgp22v3.AuthenticateServerRequest) (sgp22
 		return nil, errors.New("invalid server CRL list")
 	}
 	if chain := r.OtherCertsInChain; chain != nil {
-		if r.CardCapabilities != nil && !r.CardCapabilities.Has(sgp22v3.RSPCertificateChain) {
+		if r.session.cardCaps != nil && !r.session.cardCaps.Has(sgp22v3.RSPCertificateChain) {
 			return nil, errors.New("card does not support server certificate chains")
 		}
 		if !hasTag(chain, bertlv.ContextSpecific.Constructed(1)) || len(chain.Children) < 1 || len(chain.Children) > 2 {
@@ -190,7 +190,7 @@ func certificateOID(certificate *bertlv.TLV) (string, error) {
 	return registered, nil
 }
 
-func serverAuthorityKeyID(request *sgp22v3.AuthenticateServerRequest) ([]byte, error) {
+func serverAuthorityKeyID(request *serverAuthentication) ([]byte, error) {
 	cert := request.Certificate
 	if chain := request.OtherCertsInChain; chain != nil && len(chain.Children) != 0 {
 		cert = chain.Children[len(chain.Children)-1]

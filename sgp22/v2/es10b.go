@@ -7,13 +7,13 @@ import (
 
 type (
 	ListNotificationResponse        = sgp22.ListNotificationResponse[sgp22.NotificationEvent]
-	LoadBoundProfilePackageResponse = sgp22.LoadBoundProfilePackageResponse[sgp22.NotificationEvent]
+	LoadBoundProfilePackageResponse = sgp22.LoadBoundProfilePackageResponse
 )
 type LoadBoundProfilePackageRequest = sgp22.LoadBoundProfilePackageRequest[LoadBoundProfilePackageResponse]
 
 type (
-	RetrieveNotificationsListResponse = sgp22.RetrieveNotificationsListResponse[PendingNotification, *PendingNotification]
-	RetrieveNotificationsListRequest  = sgp22.RetrieveNotificationsListRequest[PendingNotification, *PendingNotification]
+	RetrieveNotificationsListResponse = sgp22.RetrieveNotificationsListResponse[sgp22.PendingNotification, *sgp22.PendingNotification]
+	RetrieveNotificationsListRequest  = sgp22.RetrieveNotificationsListRequest[sgp22.PendingNotification, *sgp22.PendingNotification]
 )
 type PrepareDownloadRequest = sgp22.PrepareDownloadRequest[LoadBoundProfilePackageResponse]
 
@@ -34,8 +34,8 @@ type AuthenticateServerRequest struct {
 	Capabilities     sgp22.DeviceCapabilities
 }
 
-func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest {
-	return &ES9AuthenticateClientRequest{TransactionID: r.TransactionID}
+func (r *AuthenticateServerRequest) CardResponse() *sgp22.AuthenticateClientRequest {
+	return &sgp22.AuthenticateClientRequest{TransactionID: r.TransactionID}
 }
 
 func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {

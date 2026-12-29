@@ -106,7 +106,6 @@ func TestV3CommandsRequireOptInBeforeDeviceAccess(t *testing.T) {
 	const id = "8944476500001224158"
 	notification := "BF6346BF2F005F3740" + strings.Repeat("00", 64)
 	for _, command := range [][]string{
-		{"discovery", "list"},
 		{"discovery", "process", "dp.example", "event", "1.2.3", "1"},
 		{"rpm", "run", "--default"},
 		{"profile", "update", id},

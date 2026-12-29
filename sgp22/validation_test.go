@@ -20,15 +20,11 @@ func TestLoadBoundProfilePackageRequestRejectsNilPackage(t *testing.T) {
 
 func TestHTTPResponsesHandleMissingExecutionStatus(t *testing.T) {
 	responses := map[string]sgp22.HTTPResponse{
-		"v2 initiate authentication": new(sgp22v2.ES9InitiateAuthenticationResponse),
-		"v2 bound profile package":   new(sgp22v2.ES9BoundProfilePackageResponse),
-		"v2 authenticate client":     new(sgp22v2.ES9AuthenticateClientResponse),
-		"cancel session":             new(sgp22.ES9CancelSessionResponse),
-		"v2 discovery":               new(sgp22v2.ES11AuthenticateClientResponse),
-		"v3 initiate authentication": new(sgp22v3.ES9InitiateAuthenticationResponse),
-		"v3 bound profile package":   new(sgp22v3.ES9BoundProfilePackageResponse),
-		"v3 authenticate client":     new(sgp22v3.ES9AuthenticateClientResponse),
-		"v3 discovery":               new(sgp22v3.ES11AuthenticateClientResponse),
+		"initiate authentication":  new(sgp22.InitiateAuthenticationResponse),
+		"authenticate client":      new(sgp22.AuthenticateClientResponse),
+		"v2 bound profile package": new(sgp22.ES9BoundProfilePackageResponse[sgp22.LoadBoundProfilePackageResponse]),
+		"v3 bound profile package": new(sgp22v3.ES9BoundProfilePackageResponse),
+		"cancel session":           new(sgp22.ES9CancelSessionResponse),
 	}
 	for name, response := range responses {
 		t.Run(name, func(t *testing.T) {

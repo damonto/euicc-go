@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // FormatStorageSize formats a byte count for display, starting at KiB.
@@ -117,7 +116,7 @@ func capabilityNames(bits sgp22.CapabilityBits, names []string) []string {
 	return out
 }
 
-func cardIdentity(info sgp22v3.EUICCInfo) CardIdentity {
+func cardIdentity(info sgp22.EUICCInfo) CardIdentity {
 	hexIDs := func(ids [][]byte) []string {
 		out := make([]string, len(ids))
 		for i, id := range ids {
@@ -141,7 +140,7 @@ func cardIdentity(info sgp22v3.EUICCInfo) CardIdentity {
 	return id
 }
 
-func cardPlatform(info *sgp22v3.EUICCInfo2) *CardPlatform {
+func cardPlatform(info *sgp22.EUICCInfo2) *CardPlatform {
 	p := &CardPlatform{
 		CardIdentity: cardIdentity(info.EUICCInfo), FirmwareVersion: info.FirmwareVersion.String(),
 		ProfileVersion: info.ProfileVersion.String(), ProtectionProfileVersion: info.ProtectionProfileVersion.String(),
@@ -234,7 +233,7 @@ func (s *cardSession) CardInfo() (CardInfo, error) {
 	if i, err := s.client.EUICCInfo1(); err != nil {
 		record("EUICCInfo1", err)
 	} else {
-		id := cardIdentity(sgp22v3.EUICCInfo(*i))
+		id := cardIdentity(sgp22.EUICCInfo(*i))
 		card.Info1 = &id
 	}
 	return card, errors.Join(failures...)

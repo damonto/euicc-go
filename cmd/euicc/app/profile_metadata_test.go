@@ -28,11 +28,11 @@ func TestProfileMetadataPreservesReportedFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile := profileInfo(p)
+	profile := profileInfo(&p.ProfileInfo)
 	if profile.Metadata != nil {
 		t.Fatal("list includes extended metadata")
 	}
-	profile.Metadata = profileMetadata(p)
+	profile.Metadata = profileMetadata(&p.ProfileInfo)
 	fields := ProfileFields(profile)
 	for _, want := range []InfoField{
 		{"Owner MCC", "310"}, {"Owner MNC", "26"}, {"Owner PLMN (hex)", "13F062"},

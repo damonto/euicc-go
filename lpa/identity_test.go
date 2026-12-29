@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/bertlv"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func TestAuthenticationCertificateRegisteredID(t *testing.T) {
@@ -45,11 +45,11 @@ func TestV3CISelection(t *testing.T) {
 	client := Client{version: V3}
 	ci := make([]byte, 20)
 	for _, issuer := range []*bertlv.TLV{nil, value(bertlv.Universal.Primitive(4), nil), value(bertlv.Universal.Primitive(4), ci)} {
-		r := &sgp22v3.AuthenticateServerRequest{
+		r := &serverAuthentication{InitiateAuthenticationResponse: &sgp22.InitiateAuthenticationResponse{
 			TransactionID: []byte{1}, UsedIssuer: issuer,
 			Signed1:    children(sequence, value(primitive(0), []byte{1}), value(primitive(1), make([]byte, 16)), value(primitive(3), []byte("dp.example")), value(primitive(4), make([]byte, 16)), children(constructed(5), value(primitive(0), []byte{3, 1, 0}), value(primitive(1), []byte{0}), value(primitive(2), ci)), value(primitive(6), []byte{0})),
 			Signature1: signature(), Certificate: children(sequence),
-		}
+		}}
 		caps, err := client.checkIdentity(r, "dp.example", "")
 		if (err != nil) != (issuer != nil && len(issuer.Value) > 0) {
 			t.Fatalf("issuer=%v, err=%v", issuer, err)
@@ -65,19 +65,15 @@ func TestV2RejectsUnadvertisedCertificateData(t *testing.T) {
 	f.version, f.omitStapling = V2, true
 	client := f.client()
 	address := &url.URL{Scheme: "https", Host: "dp.example"}
-	init, err := client.InitiateAuthentication(address)
-	if err != nil {
-		t.Fatal(err)
+	f.editInitiateReply = func(reply map[string]any) {
+		reply["otherCertsInChain"] = children(constructed(1), children(sequence))
 	}
-	req := init.CardRequest()
-	req.IMEI = sgp22v3.IMEI{1, 2, 3, 4}
-	req.OtherCertsInChain = children(constructed(1), children(sequence))
-	if _, err := client.AuthenticateClient(address, req); err == nil || f.authAPDU != nil {
+	if _, err := client.initiateAuthentication(address, "", ""); err == nil || f.authAPDU != nil {
 		t.Fatal("v2 client accepted an unadvertised certificate chain")
 	}
 
-	f.omitStapling = false
-	if _, err := client.InitiateAuthentication(address); err == nil {
+	f.editInitiateReply, f.omitStapling = nil, false
+	if _, err := client.initiateAuthentication(address, "", ""); err == nil {
 		t.Fatal("v2 client accepted unadvertised CRL stapling")
 	}
 }
@@ -85,13 +81,32 @@ func TestV2RejectsUnadvertisedCertificateData(t *testing.T) {
 func TestAuthenticationRequiresNegotiatedCRLList(t *testing.T) {
 	f := newDownloadFixture(t)
 	address := &url.URL{Scheme: "https", Host: "dp.example"}
-	init, err := f.client().InitiateAuthentication(address)
-	if err != nil {
-		t.Fatal(err)
+	f.editInitiateReply = func(reply map[string]any) { delete(reply, "crlList") }
+	if _, err := f.client().initiateAuthentication(address, "", ""); err == nil || f.authAPDU != nil {
+		t.Fatal("accepted a stapled session without a CRL list")
 	}
-	req := init.CardRequest()
-	req.CRLList = nil
-	if _, err := f.client().AuthenticateClient(address, req); err == nil || f.authAPDU != nil {
-		t.Fatal("forwarded a stapled session without a CRL list")
+}
+
+func TestDeviceChangeResultsDependOnAuthenticationContext(t *testing.T) {
+	session := rspSession{id: []byte{1}, serverCaps: sgp22.CapabilityBits{}}
+	wire := &sgp22.AuthenticateClientResponse{
+		TransactionID: session.id,
+		Signed4:       children(sequence, value(primitive(0), session.id)),
+		Signature4:    signature(),
+	}
+	for _, contextKind := range []authenticationContext{deviceChangeAuthentication, profileRecoveryAuthentication} {
+		reply, err := session.finishAuthentication(&serverAuthentication{ContextKind: contextKind}, wire, sgp22.CancelSessionReasonUndefined)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, isRecovery := reply.operation.(profileRecoveryAuthorization)
+		_, isTransfer := reply.operation.(deviceChangeAuthorization)
+		if isRecovery != (contextKind == profileRecoveryAuthentication) || isTransfer != (contextKind == deviceChangeAuthentication) {
+			t.Fatalf("context %d produced %T", contextKind, reply.operation)
+		}
+	}
+	result := signedOperation{kind: signedDeviceChangeWait}
+	if _, err := session.validateOperation(&serverAuthentication{ContextKind: profileRecoveryAuthentication}, new(sgp22.AuthenticateClientResponse), result); err == nil {
+		t.Fatal("accepted a transfer wait response for profile recovery")
 	}
 }

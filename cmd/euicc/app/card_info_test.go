@@ -16,8 +16,8 @@ import (
 func TestCardPlatformFields(t *testing.T) {
 	caps := make(sgp22.CapabilityBits, 32)
 	caps[sgp22.UICCJavaCard], caps[31] = true, true
-	card := CardInfo{CardPlatform: cardPlatform(&sgp22v3.EUICCInfo2{
-		EUICCInfo: sgp22v3.EUICCInfo{LowestSVN: sgp22.Version{Major: 2, Minor: 1}, HighestSVN: &sgp22.Version{Major: 3, Minor: 1}, SigningKeyIDsV3: [][]byte{{0x80}}, ResponseData: []byte{0xbf, 0x22}, VerificationKeyIDs: [][]byte{{0xfe}, {0x01}}},
+	card := CardInfo{CardPlatform: cardPlatform(&sgp22.EUICCInfo2{
+		EUICCInfo: sgp22.EUICCInfo{LowestSVN: sgp22.Version{Major: 2, Minor: 1}, HighestSVN: &sgp22.Version{Major: 3, Minor: 1}, SigningKeyIDsV3: [][]byte{{0x80}}, ResponseData: []byte{0xbf, 0x22}, VerificationKeyIDs: [][]byte{{0xfe}, {0x01}}},
 		LPAMode:   new(0), CardInfo2Fields: sgp22.CardInfo2Fields{UICCCapabilities: caps, Category: new(sgp22.CardOther),
 			ForbiddenPolicyRules: &sgp22.ProfilePolicyRules{}, Certification: &sgp22.CertificationData{PlatformLabel: "Example"}},
 	})}

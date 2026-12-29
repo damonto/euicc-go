@@ -91,18 +91,20 @@ func (*LoadBoundProfilePackageRequest[R]) CardResponse() *R {
 	return new(R)
 }
 
-type LoadBoundProfilePackageResponse[E NotificationEventCode] struct {
+type LoadBoundProfilePackageResponse struct {
 	SMDPOID       string
 	TransactionID []byte
-	Notification  *NotificationMetadata[E]
+	Notification  *NotificationMetadata
 	FinalResult   *bertlv.TLV
 	SignedResult  *bertlv.TLV
+	// RPMPending reports a follow-up RPM operation announced by the download session.
+	RPMPending bool
 
 	aid     ISDPAID
 	failure *LoadBoundProfilePackageError
 }
 
-func (r *LoadBoundProfilePackageResponse[E]) UnmarshalBinary(data []byte) error {
+func (r *LoadBoundProfilePackageResponse) UnmarshalBinary(data []byte) error {
 	var tlv bertlv.TLV
 	if err := tlv.UnmarshalBinary(data); err != nil {
 		return err
@@ -112,7 +114,12 @@ func (r *LoadBoundProfilePackageResponse[E]) UnmarshalBinary(data []byte) error 
 
 // UnmarshalBERTLV decodes the signed result. Valid reports any installation
 // failure recorded by the card.
-func (r *LoadBoundProfilePackageResponse[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+func (r *LoadBoundProfilePackageResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return r.Decode(tlv, NotificationEventDelete)
+}
+
+// Decode reads the installation result with the edition's notification events.
+func (r *LoadBoundProfilePackageResponse) Decode(tlv *bertlv.TLV, maxEvent NotificationEvent) error {
 	if tlv == nil || !tlv.Tag.Equal(bertlv.ContextSpecific.Constructed(55)) {
 		return ErrUnexpectedTag
 	}
@@ -129,12 +136,12 @@ func (r *LoadBoundProfilePackageResponse[E]) UnmarshalBERTLV(tlv *bertlv.TLV) er
 	if err != nil {
 		return fmt.Errorf("installation result SM-DP+ OID: %w", err)
 	}
-	notification := new(NotificationMetadata[E])
-	if err := notification.UnmarshalBERTLV(data.First(bertlv.ContextSpecific.Constructed(47))); err != nil {
+	notification := new(NotificationMetadata)
+	if err := notification.Decode(data.First(bertlv.ContextSpecific.Constructed(47)), maxEvent); err != nil {
 		return err
 	}
 
-	parsed := LoadBoundProfilePackageResponse[E]{
+	parsed := LoadBoundProfilePackageResponse{
 		SMDPOID:       oid,
 		TransactionID: id.Value,
 		Notification:  notification,
@@ -148,7 +155,7 @@ func (r *LoadBoundProfilePackageResponse[E]) UnmarshalBERTLV(tlv *bertlv.TLV) er
 	return nil
 }
 
-func (r *LoadBoundProfilePackageResponse[E]) unmarshalFinalResult() error {
+func (r *LoadBoundProfilePackageResponse) unmarshalFinalResult() error {
 	if r.FinalResult == nil || len(r.FinalResult.Children) != 1 || r.FinalResult.Children[0] == nil {
 		return ErrUnexpectedTag
 	}
@@ -175,9 +182,9 @@ func (r *LoadBoundProfilePackageResponse[E]) unmarshalFinalResult() error {
 	return nil
 }
 
-func (r *LoadBoundProfilePackageResponse[E]) ISDPAID() ISDPAID { return r.aid }
+func (r *LoadBoundProfilePackageResponse) ISDPAID() ISDPAID { return r.aid }
 
-func (r *LoadBoundProfilePackageResponse[E]) Valid() error {
+func (r *LoadBoundProfilePackageResponse) Valid() error {
 	if r.failure != nil {
 		return r.failure
 	}
@@ -298,7 +305,7 @@ func (r *ListNotificationRequest[E]) MarshalBERTLV() (*bertlv.TLV, error) {
 }
 
 type ListNotificationResponse[E NotificationEventCode] struct {
-	NotificationList       []*NotificationMetadata[E]
+	NotificationList       []*NotificationMetadata
 	NotificationsListError *bertlv.TLV
 }
 
@@ -313,10 +320,11 @@ func (r *ListNotificationResponse[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if tlv == nil {
 		return ErrUnexpectedTag
 	}
-	notifications := make([]*NotificationMetadata[E], 0, len(tlv.Children))
+	notifications := make([]*NotificationMetadata, 0, len(tlv.Children))
 	for _, child := range tlv.Children {
-		notification := new(NotificationMetadata[E])
-		if err := notification.UnmarshalBERTLV(child); err != nil {
+		notification := new(NotificationMetadata)
+		var event E
+		if err := notification.Decode(child, NotificationEvent(event.MaxEvent())); err != nil {
 			return err
 		}
 		notifications = append(notifications, notification)

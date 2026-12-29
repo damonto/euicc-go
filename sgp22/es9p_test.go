@@ -12,7 +12,8 @@ import (
 )
 
 func TestAuthenticateServerResponseByEdition(t *testing.T) {
-	old, current := new(sgp22v2.ES9AuthenticateClientRequest), new(sgp22v3.ES9AuthenticateClientRequest)
+	old := new(sgp22v2.AuthenticateServerRequest).CardResponse()
+	current := new(sgp22v3.AuthenticateServerRequest).CardResponse()
 	for _, tc := range []struct {
 		name   string
 		req    sgp22.CardResponse

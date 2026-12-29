@@ -21,7 +21,7 @@ import (
 // - [sgp22.ProfileClass]: The profile class of the profile.
 //
 // See SGP.22 v3.1 §5.7.15, ES10c.GetProfilesInfo.
-func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22v3.ProfileInfo, error) {
+func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
 	var criterion *bertlv.TLV
 	var err error
 	switch v := searchCriteria.(type) {
@@ -37,9 +37,8 @@ func (c *Client) ListProfile(searchCriteria any, tags []bertlv.Tag) ([]*sgp22v3.
 	return c.listProfiles(criterion, tags)
 }
 
-func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp22v3.ProfileInfo, error) {
-	request := sgp22v3.ProfileInfoListRequest{SearchCriteria: criterion}
-	request.Tags = slices.Concat([]bertlv.Tag{
+func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp22.ProfileInfo, error) {
+	tags = slices.Concat([]bertlv.Tag{
 		sgp22.TagICCID,
 		sgp22.TagISDPAID,
 		sgp22.TagProfileState,
@@ -51,11 +50,29 @@ func (c *Client) listProfiles(criterion *bertlv.TLV, tags []bertlv.Tag) ([]*sgp2
 		sgp22.TagProfileClass,
 		sgp22.TagProfileOwner,
 	}, tags)
-	response, err := sgp22.InvokeAPDU(c.APDU, &request)
+	if c.version == V2 {
+		response, err := sgp22.InvokeAPDU(c.APDU, &sgp22.ProfileInfoListRequest[sgp22.ProfileInfo, *sgp22.ProfileInfo]{SearchCriteria: criterion, Tags: tags})
+		if err != nil {
+			return nil, err
+		}
+		return response.ProfileList, nil
+	}
+	response, err := sgp22.InvokeAPDU(c.APDU, &sgp22v3.ProfileInfoListRequest{SearchCriteria: criterion, Tags: tags})
 	if err != nil {
 		return nil, err
 	}
-	return response.ProfileList, nil
+	return commonProfiles(response.ProfileList), nil
+}
+
+func commonProfiles(items []*sgp22v3.ProfileInfo) []*sgp22.ProfileInfo {
+	if items == nil {
+		return nil
+	}
+	profiles := make([]*sgp22.ProfileInfo, len(items))
+	for i, p := range items {
+		profiles[i] = &p.ProfileInfo
+	}
+	return profiles
 }
 
 // EnableProfile enables a profile.
@@ -88,11 +105,16 @@ func (c *Client) DeleteProfile(identifier any) error {
 }
 
 // ProfileDetails retrieves the local management metadata for one profile.
-func (c *Client) ProfileDetails(iccid sgp22.ICCID) (*sgp22v3.ProfileInfo, error) {
-	return c.selectedProfile(iccid, sgp22v3.TagRPMConfiguration, sgp22v3.TagEnabledOnESIMPort, sgp22v3.TagDeviceChangeConfiguration, sgp22.TagNotificationConfigurationInfo, sgp22.TagProfilePolicyRules, sgp22.TagSMDPProprietaryData, sgp22.TagServiceSpecificData)
+func (c *Client) ProfileDetails(iccid sgp22.ICCID) (*sgp22.ProfileInfo, error) {
+	var tags []bertlv.Tag
+	if c.version == V3 {
+		tags = []bertlv.Tag{sgp22v3.TagRPMConfiguration, sgp22v3.TagEnabledOnESIMPort, sgp22v3.TagDeviceChangeConfiguration}
+	}
+	tags = append(tags, sgp22.TagNotificationConfigurationInfo, sgp22.TagProfilePolicyRules, sgp22.TagSMDPProprietaryData, sgp22.TagServiceSpecificData)
+	return c.selectedProfile(iccid, tags...)
 }
 
-func (c *Client) selectedProfile(identifier any, tags ...bertlv.Tag) (*sgp22v3.ProfileInfo, error) {
+func (c *Client) selectedProfile(identifier any, tags ...bertlv.Tag) (*sgp22.ProfileInfo, error) {
 	criterion, err := profileIdentifierTLV(identifier)
 	if err != nil {
 		return nil, err
@@ -138,6 +160,12 @@ func profileIdentifierTLV(identifier any) (*bertlv.TLV, error) {
 func (c *Client) setProfile(operation sgp22.ProfileOperation, identifier any, refresh bool) error {
 	id, err := profileIdentifierTLV(identifier)
 	if err != nil {
+		return err
+	}
+	if c.version == V2 {
+		_, err = sgp22.InvokeAPDU(c.APDU, &sgp22.ProfileOperationRequest{
+			Operation: operation, Identifier: id, Refresh: refresh,
+		})
 		return err
 	}
 	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22v3.ProfileOperationRequest{

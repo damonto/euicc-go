@@ -38,7 +38,7 @@ const help = `Usage:
   euicc [options] notification list [--json]
   euicc [options] notification send
   euicc [options] discovery list [HOST] [--json]
-  euicc [options] discovery process HOST EVENT_ID SOURCE_OID EVENT_TYPE
+  euicc [options] discovery process HOST EVENT_ID [SOURCE_OID EVENT_TYPE]
 
 Options:
   --device DEVICE      PC/SC reader name or QMI control port path
@@ -221,7 +221,12 @@ func Parse(args []string) (Command, error) {
 		params = nil
 	case "notification send", "card clear-default":
 	case "discovery process":
-		arity = 4
+		arity = 2
+		if c.version == lpa.V3 {
+			arity = 4
+		} else if len(params) == 4 {
+			return c, errUseV3
+		}
 	case "profile rename":
 		arity = 2
 	default:
@@ -249,14 +254,14 @@ func Parse(args []string) (Command, error) {
 		return c, errors.New("device list does not take device selection options")
 	}
 	switch c.name {
-	case "discovery list", "discovery process", "rpm run", "profile update", "profile transfer", "profile recover":
+	case "rpm run", "profile update", "profile transfer", "profile recover":
 		if c.version != lpa.V3 {
 			return c, errUseV3
 		}
 		fallthrough
-	case "profile download":
+	case "profile download", "discovery list", "discovery process":
 		var err error
-		c.info, err = app.ParseDeviceInfo(*identity)
+		c.info, err = app.ParseDeviceInfo(*identity, c.version)
 		if err != nil {
 			return c, fmt.Errorf("--identity: %w", err)
 		}
@@ -264,7 +269,7 @@ func Parse(args []string) (Command, error) {
 		switch *formFactor {
 		case "", "removable":
 		case "fixed":
-			c.info.Capabilities.FormFactor = 1
+			c.info.Capabilities.V3.FormFactor = 1
 		default:
 			return c, errors.New("--form-factor must be removable or fixed")
 		}
@@ -292,20 +297,23 @@ func Parse(args []string) (Command, error) {
 		return c, errors.New("--yes applies to ordinary consent only")
 	}
 	if c.name == "discovery process" {
-		c.server, c.eventID, c.eventSource = params[0], params[1], params[2]
-		if _, err := x509.ParseOID(c.eventSource); err != nil {
-			return c, fmt.Errorf("invalid discovery source OID: %w", err)
-		}
-		switch params[3] {
-		case "1":
-			c.eventType = 1
-		case "2":
-			c.eventType = 2
-		default:
-			return c, errors.New("event type must be 1 (download) or 2 (RPM)")
-		}
+		c.server, c.eventID = params[0], params[1]
 		if c.server == "" || c.eventID == "" {
 			return c, errors.New("provide the discovery event host and event ID")
+		}
+		if c.version == lpa.V3 {
+			c.eventSource = params[2]
+			if _, err := x509.ParseOID(c.eventSource); err != nil {
+				return c, fmt.Errorf("invalid discovery source OID: %w", err)
+			}
+			switch params[3] {
+			case "1":
+				c.eventType = 1
+			case "2":
+				c.eventType = 2
+			default:
+				return c, errors.New("event type must be 1 (download) or 2 (RPM)")
+			}
 		}
 	}
 	if strings.HasPrefix(c.name, "profile ") && arity > 0 {

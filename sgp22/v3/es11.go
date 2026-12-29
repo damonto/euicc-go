@@ -4,51 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
-	"net/url"
-	"slices"
 	"unicode/utf8"
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/bertlv/primitive"
 	"github.com/damonto/euicc-go/sgp22"
 )
-
-// region Section 5.8.2, ES11.AuthenticateClient
-
-type ES11AuthenticateClientRequest struct{ *ES9AuthenticateClientRequest }
-
-type ES11AuthenticateClientResponse = ES9AuthenticateClientResponse
-
-type EventEntry struct {
-	HashedICCIDs        [][]byte          `json:"hashedIccids,omitempty"`
-	Salt                []byte            `json:"salt,omitempty"`
-	ServiceProviderName string            `json:"serviceProviderName,omitempty"`
-	OperatorID          *sgp22.OperatorId `json:"operatorId,omitempty"`
-	SourceOID           string            `json:"sourceOid,omitempty"`
-	EventType           int               `json:"eventType,omitempty"`
-	EventID             string            `json:"eventId"`
-	Address             string            `json:"rspServerAddress"`
-}
-
-// MatchesICCID reports whether the event targets the selected profile. An
-// event without a target list applies to any profile (SGP.22 §5.9.1).
-func (e EventEntry) MatchesICCID(iccid sgp22.ICCID) bool {
-	if len(e.HashedICCIDs) == 0 {
-		return true
-	}
-	digits := iccid.String()
-	if len(digits) == 19 {
-		digits += "F"
-	}
-	digest := sha256.Sum256(append([]byte(digits), e.Salt...))
-	return slices.ContainsFunc(e.HashedICCIDs, func(hash []byte) bool { return bytes.Equal(hash, digest[:]) })
-}
-
-func (e *EventEntry) URL() *url.URL {
-	return &url.URL{Scheme: "https", Host: e.Address}
-}
-
-// endregion
 
 // VerifySmdsResponseRequest passes the original signed list to the eUICC.
 type VerifySmdsResponseRequest struct{ Signed2, Signature2 *bertlv.TLV }
@@ -94,12 +55,12 @@ func (r *VerifySmdsResponseResult) Valid() error {
 }
 
 // DecodeEventList is used only after the eUICC verifies the signature and transaction.
-func DecodeEventList(signed *bertlv.TLV) ([]*EventEntry, error) {
+func DecodeEventList(signed *bertlv.TLV) ([]*sgp22.EventEntry, error) {
 	list := signed.Select(bertlv.ContextSpecific.Constructed(0), bertlv.ContextSpecific.Constructed(1))
 	if list == nil {
 		return nil, sgp22.ErrUnexpectedTag
 	}
-	entries := make([]*EventEntry, 0, len(list.Children))
+	entries := make([]*sgp22.EventEntry, 0, len(list.Children))
 	for _, record := range list.Children {
 		if !record.Tag.Equal(bertlv.Universal.Constructed(16)) || len(record.Children) < 3 {
 			return nil, sgp22.ErrUnexpectedTag
@@ -108,14 +69,14 @@ func DecodeEventList(signed *bertlv.TLV) ([]*EventEntry, error) {
 		if !id.Tag.Equal(bertlv.Universal.Primitive(12)) || !addr.Tag.Equal(id.Tag) || !typ.Tag.Equal(bertlv.Universal.Primitive(2)) || !utf8.Valid(id.Value) || len(id.Value) == 0 {
 			return nil, sgp22.ErrUnexpectedTag
 		}
-		e := &EventEntry{EventID: string(id.Value), Address: string(addr.Value)}
+		e := &sgp22.EventEntry{EventID: string(id.Value), Address: string(addr.Value)}
 		if err := typ.UnmarshalValue(primitive.UnmarshalInt(&e.EventType)); err != nil {
 			return nil, err
 		}
 		if e.EventType != 1 && e.EventType != 2 {
 			return nil, errors.New("unsupported SM-DS event type")
 		}
-		if err := e.decodeOptionalFields(record.Children[3:]); err != nil {
+		if err := decodeEventFields(e, record.Children[3:]); err != nil {
 			return nil, err
 		}
 		entries = append(entries, e)
@@ -123,7 +84,7 @@ func DecodeEventList(signed *bertlv.TLV) ([]*EventEntry, error) {
 	return entries, nil
 }
 
-func (e *EventEntry) decodeOptionalFields(fields []*bertlv.TLV) error {
+func decodeEventFields(e *sgp22.EventEntry, fields []*bertlv.TLV) error {
 	seen := make(map[string]bool)
 	for _, field := range fields {
 		key := string(field.Tag)

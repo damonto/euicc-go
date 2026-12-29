@@ -5,14 +5,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
@@ -31,7 +30,7 @@ type DownloadOptions struct {
 	// Returning nil confirms the displayed metadata. A missing callback postpones the operation.
 	// The boolean reports whether the RAT requests additional user consent.
 	// Return ErrRejected or ErrPostponed to send the corresponding cancellation reason.
-	Confirm func(ctx context.Context, profile *sgp22v3.ProfileInfo, consentRequired bool) error
+	Confirm func(ctx context.Context, profile *sgp22.ProfileInfo, consentRequired bool) error
 	// GetConfirmationCode supplies the operator credential when the protocol requires it.
 	GetConfirmationCode func(context.Context) (string, error)
 }
@@ -40,14 +39,17 @@ type DeviceInfo struct {
 	// Supply the 8-digit TAC, or the full 15-digit IMEI (which includes TAC).
 	TAC          string
 	IMEI         string
-	Capabilities sgp22v3.DeviceCapabilities
+	Capabilities sgp22.DeviceCapabilities
 	TestMode     bool
 }
 
-func (d DeviceInfo) identifier() (sgp22v3.IMEI, error) {
+func (d DeviceInfo) identifier(version Version) ([]byte, error) {
 	if d.IMEI != "" {
 		if d.TAC != "" && (len(d.TAC) != 8 || !strings.HasPrefix(d.IMEI, d.TAC)) {
 			return nil, errors.New("TAC and IMEI disagree")
+		}
+		if version == V2 {
+			return sgp22v2.NewIMEI(d.IMEI)
 		}
 		return sgp22v3.NewIMEI(d.IMEI)
 	}
@@ -67,7 +69,7 @@ func (o *DownloadOptions) progress(ctx context.Context, stage DownloadStage) err
 // DownloadProfile returns the signed card outcome even if its delivery fails.
 // A nil activation code selects the default SM-DP+ and allowed CI from the card.
 // Retry pending notifications with SendNotifications.
-func (c Client) DownloadProfile(ctx context.Context, ac *ActivationCode, opts *DownloadOptions) (*sgp22v3.LoadBoundProfilePackageResponse, error) {
+func (c Client) DownloadProfile(ctx context.Context, ac *ActivationCode, opts *DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
 	result, err := c.downloadProfile(ctx, ac, opts, nil)
 	if result == nil {
 		return nil, err
@@ -134,30 +136,15 @@ func (c Client) downloadProfile(ctx context.Context, ac *ActivationCode, opts *D
 		}
 	}
 	req.MatchingIDSource = bertlv.NewValue(bertlv.ContextSpecific.Primitive(source), nil)
-	resp, err := c.AuthenticateClient(&address, req)
+	session, err := req.authenticate()
 	if err != nil {
 		return nil, err
 	}
-	return c.completeManagedDownload(ctx, &address, opts, resp, codeRequired, rpm)
-}
-
-func (c *Client) authenticationRequest(address *url.URL, oid, matching string, device DeviceInfo, ciIndicator string) (*sgp22v3.AuthenticateServerRequest, error) {
-	id, err := device.identifier()
-	if err != nil {
-		return nil, err
+	download, ok := session.operation.(downloadAuthorization)
+	if !ok {
+		return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("unexpected authenticateClient response for profile download"))
 	}
-	init, err := c.initiateAuthentication(address, oid, ciIndicator)
-	if err != nil {
-		return nil, err
-	}
-	req := init.CardRequest()
-	req.DeviceTestMode = device.TestMode
-	req.IMEI = id
-	if matching != "" {
-		req.MatchingID = []byte(matching)
-	}
-	req.Capabilities = device.Capabilities
-	return req, nil
+	return session.completeManagedDownload(ctx, opts, download, codeRequired, rpm)
 }
 
 var (
@@ -166,53 +153,44 @@ var (
 	ErrPostponed           = errors.New("download postponed")
 )
 
-type rspSession struct {
-	cardCaps, serverCaps sgp22.CapabilityBits
-	client               *Client
-	address              *url.URL
-	id                   []byte
-}
-
-func (c *Client) session(address *url.URL, r *sgp22v3.ES9AuthenticateClientResponse) rspSession {
-	return rspSession{client: c, address: address, id: r.TransactionID, cardCaps: r.CardCapabilities, serverCaps: r.ServerCapabilities}
-}
-
-func (c *Client) completeDownload(ctx context.Context, address *url.URL, opts *DownloadOptions, resp *sgp22v3.ES9AuthenticateClientResponse, codeRequired bool) (*sgp22v3.LoadBoundProfilePackageResponse, error) {
-	session := c.session(address, resp)
-	prepare := resp.CardRequest()
-	prepare.ConfirmationCodeRequired = codeRequired
+func (session rspSession) completeDownload(ctx context.Context, opts *DownloadOptions, download downloadAuthorization, codeRequired bool) (*sgp22.LoadBoundProfilePackageResponse, error) {
+	prepare := &prepareDownloadRequest{
+		TransactionID: session.id, ConfirmationCodeRequired: codeRequired,
+		ProfileMetadata: download.metadata, Certificate: download.certificate,
+		Signed2: download.signed, Signature2: download.signature,
+	}
 	if err := session.prepareRequest(ctx, opts, prepare); err != nil {
 		return nil, err
 	}
 	if err := opts.progress(ctx, DownloadStagePrepareDownload); err != nil {
 		return nil, session.cancel(downloadCancelReason(err), err)
 	}
-	pkg, err := c.PrepareDownload(address, prepare)
+	pkg, err := session.fetchBoundProfilePackage(prepare)
 	if errors.Is(err, errBPPTransactionMismatch) {
 		return nil, session.cancel(sgp22.CancelSessionReasonUndefined, err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := session.verifyMetadata(resp.ProfileMetadata, pkg.BoundProfilePackage); err != nil {
+	if err := session.verifyMetadata(download.metadata, pkg); err != nil {
 		return nil, err
 	}
 	if err := opts.progress(ctx, DownloadStageInstall); err != nil {
 		return nil, session.cancel(downloadCancelReason(err), err)
 	}
-	result, installErr := c.install(pkg.BoundProfilePackage)
+	result, installErr := session.client.install(pkg)
 	if result == nil {
 		if errors.Is(installErr, ErrStateUncertain) {
 			return nil, installErr
 		}
 		return nil, session.cancel(sgp22.CancelSessionReasonLoadBppExecutionError, installErr)
 	}
-	if !bytes.Equal(session.id, result.TransactionID) || !strings.EqualFold(result.Notification.Address, address.Host) {
+	if !bytes.Equal(session.id, result.TransactionID) || !strings.EqualFold(result.Notification.Address, session.address.Host) {
 		return result, errors.New("installation result does not match the transaction or recipient")
 	}
-	result.RPMPending = resp.Signed2.First(bertlv.Universal.Primitive(5)) != nil
+	result.RPMPending = download.pendingRPMCI != ""
 	// A signed PIR is final, including when its payload reports an install error.
-	notifyErr := c.deliverNotifications(&sgp22v3.PendingNotification{Notification: result.Notification, PendingNotification: result.SignedResult})
+	notifyErr := session.client.deliverNotifications(&sgp22.PendingNotification{Notification: result.Notification, PendingNotification: result.SignedResult})
 	if notifyErr != nil {
 		notifyErr = errors.Join(ErrNotificationPending, notifyErr)
 	}
@@ -256,7 +234,7 @@ func (session rspSession) verifyMetadata(original, bpp *bertlv.TLV) error {
 		shown.IconType != bound.IconType || !bytes.Equal(shown.Icon, bound.Icon) ||
 		!reflect.DeepEqual(shown.ProfileOwner, bound.ProfileOwner) ||
 		meta.First(bertlv.ContextSpecific.Constructed(28)) != nil ||
-		!reflect.DeepEqual(shown.ServiceProviderMessage, bound.ServiceProviderMessage) {
+		!reflect.DeepEqual(shown.V3.ServiceProviderMessage, bound.V3.ServiceProviderMessage) {
 		return session.cancel(sgp22.CancelSessionReasonMetadataMismatch, errors.New("bound profile metadata changed"))
 	}
 	return nil
@@ -275,7 +253,7 @@ func downloadCancelReason(err error) sgp22.CancelSessionReason {
 	}
 }
 
-func (c *Client) install(bpp *bertlv.TLV) (*sgp22v3.LoadBoundProfilePackageResponse, error) {
+func (c *Client) install(bpp *bertlv.TLV) (*sgp22.LoadBoundProfilePackageResponse, error) {
 	segments, err := sgp22.SegmentedBoundProfilePackage(bpp)
 	if err != nil {
 		return nil, err
@@ -290,29 +268,36 @@ func (c *Client) install(bpp *bertlv.TLV) (*sgp22v3.LoadBoundProfilePackageRespo
 			break
 		}
 	}
-	var result sgp22v3.LoadBoundProfilePackageResponse
-	if err := result.UnmarshalBinary(resultData); err != nil {
+	var wire bertlv.TLV
+	if err := wire.UnmarshalBinary(resultData); err != nil {
+		return nil, errors.Join(ErrStateUncertain, err)
+	}
+	maxEvent := sgp22.NotificationEventDelete
+	if c.version == V3 {
+		maxEvent = sgp22.NotificationEventRPMResult
+	}
+	var result sgp22.LoadBoundProfilePackageResponse
+	if err := result.Decode(&wire, maxEvent); err != nil {
 		return nil, errors.Join(ErrStateUncertain, err)
 	}
 	return &result, result.Valid()
 }
 
-func (session rspSession) cancel(reason sgp22.CancelSessionReason, cause error) error {
-	if session.serverCaps == nil && reason != sgp22v3.CancelSessionReasonSessionAborted && reason > sgp22.CancelSessionReasonLoadBppExecutionError {
-		reason = sgp22.CancelSessionReasonUndefined
+// ErrFollowupRPM indicates the profile was installed and its receipt delivered
+// before the pending RPM session failed.
+var ErrFollowupRPM = errors.New("post-installation RPM failed")
+
+func (session rspSession) completeManagedDownload(ctx context.Context, opts *DownloadOptions, download downloadAuthorization, codeRequired bool, rpm *RPMOptions) (*ManagementEventResult, error) {
+	receipt, err := session.completeDownload(ctx, opts, download, codeRequired)
+	result := &ManagementEventResult{Installation: receipt}
+	if err != nil || receipt == nil || !receipt.RPMPending || rpm == nil {
+		return result, err
 	}
-	signed, err := sgp22.InvokeAPDU(session.client.APDU, &sgp22.CancelSessionRequest{TransactionID: session.id, Reason: reason})
+	rpmOpts := *rpm
+	rpmOpts.Device = opts.Device
+	result.RPM, err = session.client.RunRPM(ctx, &ActivationCode{SMDP: session.address, CIIndicator: download.pendingRPMCI}, rpmOpts)
 	if err != nil {
-		return errors.Join(cause, fmt.Errorf("cancel card session: %w", err))
+		return result, errors.Join(ErrFollowupRPM, err)
 	}
-	// §3.0.2 step 3: report sessionAborted only to a server that opted in.
-	if reason == sgp22v3.CancelSessionReasonSessionAborted && !session.serverCaps.Has(sgp22v3.ServerCancelForSessionAborted) {
-		return cause
-	}
-	cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := sgp22.InvokeHTTP(session.client.HTTP.WithContext(cleanup), session.address, signed); err != nil {
-		return errors.Join(cause, fmt.Errorf("report cancelled session: %w", err))
-	}
-	return cause
+	return result, nil
 }

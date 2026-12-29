@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // ProfileMetadata is populated by the single-profile detail query. For slices,
@@ -65,7 +64,7 @@ func serviceData(entries []sgp22.VendorExtension) []ServiceData {
 	return values
 }
 
-func profileMetadata(p *sgp22v3.ProfileInfo) *ProfileMetadata {
+func profileMetadata(p *sgp22.ProfileInfo) *ProfileMetadata {
 	m := new(ProfileMetadata)
 	if p.HasField(sgp22.TagProfileOwner) {
 		owner := p.ProfileOwner

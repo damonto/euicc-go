@@ -27,6 +27,13 @@ const (
 type DeviceCapabilities struct {
 	Releases map[Capability][3]byte
 	NAI      *[3]byte
+	V3       TerminalCapabilities
+}
+
+// TerminalCapabilities contains the terminal fields of v3 DeviceCapabilities.
+type TerminalCapabilities struct {
+	FormFactor byte // 0 removable, 1 non-removable
+	CATClasses []bool
 }
 
 func (caps DeviceCapabilities) MarshalBERTLV() (*bertlv.TLV, error) {

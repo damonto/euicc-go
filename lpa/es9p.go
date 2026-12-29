@@ -11,21 +11,13 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-// InitiateAuthentication starts authentication using the client's RSP version.
-//
-// See SGP.22 v3.1 §5.6.1, ES9p.InitiateAuthentication.
-func (c *Client) InitiateAuthentication(address *url.URL) (*sgp22v3.ES9InitiateAuthenticationResponse, error) {
-	return c.initiateAuthentication(address, "", "")
-}
-
-func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator string) (*sgp22v3.ES9InitiateAuthenticationResponse, error) {
+func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator string) (*serverAuthentication, error) {
 	if err := validateServer(address); err != nil {
 		return nil, err
 	}
+	recipient := *address
 	c.HTTP.Client.CloseIdleConnections()
 	info, err := c.EUICCInfo1()
 	if err != nil {
@@ -60,30 +52,27 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 	if err != nil {
 		return nil, err
 	}
-	var request sgp22.HTTPRequest[*sgp22v3.ES9InitiateAuthenticationResponse]
-	var lpaCaps *bertlv.TLV
-	if c.version == V2 {
-		request = &v2InitiateAuthentication{sgp22v2.ES9InitiateAuthenticationRequest{
-			Address: address.Host, Challenge: challenge, Info1: info1,
-		}}
-	} else {
-		// CRL stapling, certificate chains and signed SM-DS responses.
-		lpaCaps = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4})
-		request = &sgp22v3.ES9InitiateAuthenticationRequest{
-			Address: address.Host, Challenge: challenge, Info1: info1, LPARSPCapability: lpaCaps,
-		}
+	request := &sgp22.InitiateAuthenticationRequest{
+		Address: recipient.Host, Challenge: challenge, Info1: info1,
 	}
-	r, err := sgp22.InvokeHTTP(c.HTTP, address, request)
+	if c.version == V3 {
+		// CRL stapling, certificate chains and signed SM-DS responses.
+		request.LPARSPCapability = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4})
+	}
+	r, err := sgp22.InvokeHTTP(c.HTTP, &recipient, request)
 	if err != nil {
 		return nil, err
 	}
 	if info.RSPCapabilities == nil && r.Signed1.First(bertlv.ContextSpecific.Constructed(5)) != nil {
 		return nil, errors.New("unexpected signed v3 context without RSP capabilities in EUICCInfo1")
 	}
-	r.CardCapabilities = capabilities
-	r.LPARSPCapability = lpaCaps
-	card := r.CardRequest()
-	if _, err := c.checkIdentity(card, address.Host, oid); err != nil {
+	card := &serverAuthentication{
+		InitiateAuthenticationResponse: r,
+		session:                        rspSession{client: c, address: &recipient, id: r.TransactionID, cardCaps: capabilities},
+		LPARSPCapability:               request.LPARSPCapability,
+	}
+	card.session.serverCaps, err = c.checkIdentity(card, recipient.Host, oid)
+	if err != nil {
 		return nil, err
 	}
 	keys := info.SigningKeyIDs
@@ -106,13 +95,13 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 	if !bytes.Equal(r.Signed1.First(bertlv.ContextSpecific.Primitive(1)).Value, challenge) {
 		return nil, errors.New("signed eUICC challenge mismatch")
 	}
-	return r, nil
+	return card, nil
 }
 
 // HandleNotification handles the pending notification.
 //
 // See SGP.22 v3.1 §5.6.4, ES9p.HandleNotification.
-func (c *Client) HandleNotification(pendingNotification *sgp22v3.PendingNotification) error {
+func (c *Client) HandleNotification(pendingNotification *sgp22.PendingNotification) error {
 	if pendingNotification == nil || pendingNotification.Notification == nil || pendingNotification.PendingNotification == nil || !validFQDN(pendingNotification.Notification.Address) {
 		return errors.New("invalid pending notification")
 	}
@@ -132,7 +121,7 @@ func (c *Client) SendNotifications() error {
 	return c.deliverNotifications(nil)
 }
 
-func (c *Client) deliverNotifications(result *sgp22v3.PendingNotification) error {
+func (c *Client) deliverNotifications(result *sgp22.PendingNotification) error {
 	items, err := c.RetrieveNotificationList(nil)
 	if err != nil {
 		return err

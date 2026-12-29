@@ -77,16 +77,16 @@ func TestStoredTransferResumesAfterLostDeleteResponse(t *testing.T) {
 	f := &storedTransferFixture{installed: true, code: "1$dp.example$TRANSFER", lostDeleteResponse: true}
 	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
 	iccid := make(sgp22.ICCID, 10)
-	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
+	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error { return nil }}
 	code, err := client.TransferProfile(t.Context(), iccid, opts)
 	if !errors.Is(err, ErrStateUncertain) || code != nil || f.installed || f.handoff == nil || f.deletes != 1 {
 		t.Fatalf("delete interrupted: code=%v err=%v journal=%v deletes=%d", code, err, f.handoff, f.deletes)
 	}
-	opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return ErrRejected }
+	opts.Confirm = func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error { return ErrRejected }
 	if code, err = client.TransferProfile(t.Context(), iccid, opts); code != nil || !errors.Is(err, ErrRejected) || f.handoff == nil {
 		t.Fatalf("declined resumed transfer: code=%v err=%v", code, err)
 	}
-	opts.Confirm = func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }
+	opts.Confirm = func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error { return nil }
 	code, err = client.TransferProfile(t.Context(), iccid, opts)
 	if err != nil || code == nil || code.MatchingID != "TRANSFER" || f.deletes != 1 || f.handoff != nil {
 		t.Fatalf("resumed transfer: code=%v err=%v deletes=%d", code, err, f.deletes)
@@ -96,7 +96,7 @@ func TestStoredTransferResumesAfterLostDeleteResponse(t *testing.T) {
 func TestStoredTransferPreservesSourceOnWriteFailureOrChangedConfiguration(t *testing.T) {
 	f := &storedTransferFixture{installed: true, code: "1$dp.example$TRANSFER", writesFail: true}
 	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
-	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
+	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error { return nil }}
 	try := func() {
 		t.Helper()
 		if code, err := client.TransferProfile(t.Context(), make(sgp22.ICCID, 10), opts); err == nil || code != nil || !f.installed || f.deletes != 0 {
@@ -112,7 +112,7 @@ func TestStoredTransferPreservesSourceOnWriteFailureOrChangedConfiguration(t *te
 func TestDeviceChangeDetectsLostVerifiedResponse(t *testing.T) {
 	f := &storedTransferFixture{handoff: &TransferHandoff{AwaitingVerification: true}}
 	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
-	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
+	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22.ProfileInfo, *sgp22.LocalisedTextMessage) error { return nil }}
 	code, err := client.TransferProfile(t.Context(), make(sgp22.ICCID, 10), opts)
 	if code != nil || !errors.Is(err, ErrStateUncertain) || f.handoff == nil || f.deletes != 0 {
 		t.Fatalf("lost BF4B reply: code=%v err=%v", code, err)
@@ -162,7 +162,7 @@ func TestVerifyDeviceChangeRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			card := &verifyChangeCard{replies: tc.replies}
-			client := Client{APDU: card}
+			client := Client{version: V3, APDU: card}
 			confirm := &sgp22v3.ES9ConfirmDeviceChangeResponse{Signed5: children(sequence), Signature5: signature()}
 			_, err := client.verifyDeviceChange(t.Context(), make(sgp22.ICCID, 10), confirm)
 			if (err == nil) != tc.ok || errors.Is(err, ErrStateUncertain) != tc.uncertain || !slices.Equal(card.operations, tc.ops) {

@@ -321,3 +321,25 @@ func ParseCardInfoResponse(data []byte, expected bertlv.Tag) (*bertlv.TLV, error
 	}
 	return &t, nil
 }
+
+// EUICCInfo contains the fields shared by the two GetEuiccInfo responses.
+type EUICCInfo struct {
+	// ResponseData holds the complete BF20 or BF22 response data, excluding status words.
+	ResponseData       []byte
+	LowestSVN          Version
+	HighestSVN         *Version
+	SigningKeyIDsV3    [][]byte
+	RSPCapabilities    CapabilityBits
+	VerificationKeyIDs [][]byte
+	SigningKeyIDs      [][]byte
+}
+
+type EUICCInfo1 EUICCInfo
+
+type EUICCInfo2 struct {
+	EUICCInfo
+	CardInfo2Fields
+
+	LPAMode             *int
+	AdditionalEUICCInfo []byte
+}

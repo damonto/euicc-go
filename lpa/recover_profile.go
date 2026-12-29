@@ -17,7 +17,7 @@ var ErrRecoveryCleanup = errors.New("could not clear recovery record after insta
 // RecoverProfile requests recovery of a deleted Profile on the original
 // eUICC (§3.11.2). The SM-DP+ determines whether the new device's signed
 // installation result permits recovery.
-func (c Client) RecoverProfile(ctx context.Context, store RecoveryStore, iccid sgp22.ICCID, opts *DownloadOptions) (*sgp22v3.LoadBoundProfilePackageResponse, error) {
+func (c Client) RecoverProfile(ctx context.Context, store RecoveryStore, iccid sgp22.ICCID, opts *DownloadOptions) (*sgp22.LoadBoundProfilePackageResponse, error) {
 	result, err := c.recoverProfile(ctx, store, iccid, opts, nil)
 	if result == nil {
 		return nil, err
@@ -53,18 +53,19 @@ func (c Client) recoverProfile(ctx context.Context, store RecoveryStore, iccid s
 		return nil, errors.Join(errors.New("profile recovery period expired"), store.Remove(ctx, key, iccid.String()))
 	}
 	c.HTTP = c.HTTP.WithContext(ctx)
-	resp, err := c.managementAuth(record.SMDPAddress, record.AllowedCI, opts.Device, 2, iccid, nil, nil)
+	resp, err := c.managementAuth(record.SMDPAddress, record.AllowedCI, opts.Device, profileRecoveryAuthentication, iccid, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	if resp.Kind != sgp22v3.AuthenticationDeviceChange {
+	recovery, ok := resp.operation.(profileRecoveryAuthorization)
+	if !ok {
 		return nil, errors.New("expected signed profile recovery response")
 	}
-	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22v3.VerifyProfileRecoveryRequest{Signed4: resp.Signed4, Signature4: resp.Signature4})
+	_, err = sgp22.InvokeAPDU(c.APDU, &sgp22v3.VerifyProfileRecoveryRequest{Signed4: recovery.signed, Signature4: recovery.signature})
 	if err != nil {
 		return nil, err
 	}
-	fields := resp.Signed4.Find(bertlv.ContextSpecific.Primitive(1))
+	fields := recovery.signed.Find(bertlv.ContextSpecific.Primitive(1))
 	if len(fields) != 1 || len(fields[0].Value) == 0 {
 		return nil, errors.New("missing activation code in verified recovery response")
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // The card command and terminal run independently. Prompt replies are buffered
@@ -39,7 +38,7 @@ type installFinished struct {
 	freeStorage     *uint64
 	job             *installJob
 	result          app.InstallResult
-	entries         []sgp22v3.EventEntry
+	entries         []sgp22.EventEntry
 	resend          bool
 	requestMatching bool
 	err             error
@@ -83,11 +82,11 @@ func (j *installJob) options(device lpa.DeviceInfo, confirmation string) *lpa.Do
 			case <-j.ctx.Done():
 			}
 		},
-		Confirm: func(ctx context.Context, p *sgp22v3.ProfileInfo, strong bool) error {
+		Confirm: func(ctx context.Context, p *sgp22.ProfileInfo, strong bool) error {
 			j.consentReached = true
 			prompt := installPrompt{page: consentPage, name: p.ProfileName, provider: p.ServiceProviderName, iccid: p.ICCID.String()}
 			prompt.class = p.ProfileClass.String()
-			prompt.providerMessage = app.ProviderMessage(p.ServiceProviderMessage)
+			prompt.providerMessage = app.ProviderMessage(p.V3.ServiceProviderMessage)
 			var policies []string
 			if p.ProfilePolicyRules.DisablingNotAllowed {
 				policies = append(policies, "Disabling prohibited")
@@ -115,7 +114,7 @@ func (j *installJob) options(device lpa.DeviceInfo, confirmation string) *lpa.Do
 	}
 }
 
-func (j *installJob) confirmTransfer(ctx context.Context, profile *sgp22v3.ProfileInfo, message *sgp22v3.LocalisedTextMessage) error {
+func (j *installJob) confirmTransfer(ctx context.Context, profile *sgp22.ProfileInfo, message *sgp22.LocalisedTextMessage) error {
 	p := installPrompt{page: consentPage, text: "Transfer " + clean(profile.ProfileName) + " to the new device?", providerMessage: app.ProviderMessage(message), provider: profile.ServiceProviderName, iccid: profile.ICCID.String()}
 	if _, err := j.ask(ctx, p); err != nil {
 		return err
@@ -141,7 +140,7 @@ func (j *installJob) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) 
 	return err
 }
 
-func (m *model) runInstall(event sgp22v3.EventEntry) tea.Cmd {
+func (m *model) runInstall(event sgp22.EventEntry) tea.Cmd {
 	f := m.install
 	transferICCID, eid, tac := f.transferICCID, f.destinationEID, f.destinationTAC
 	rpm, pollICCID := f.rpm, f.pollICCID
@@ -179,7 +178,7 @@ func (m *model) runInstall(event sgp22v3.EventEntry) tea.Cmd {
 		case discovery:
 			res.entries, res.err = card.DiscoverEvents(j.ctx, server, device)
 			if res.entries == nil && res.err == nil {
-				res.entries = []sgp22v3.EventEntry{}
+				res.entries = []sgp22.EventEntry{}
 			}
 		default:
 			res.result, res.err = card.Download(j.ctx, activation, j.options(device, confirmation), lpa.RPMOptions{Confirm: j.confirmRPM})

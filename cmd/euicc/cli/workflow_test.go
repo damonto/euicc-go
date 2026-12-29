@@ -11,13 +11,12 @@ import (
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 type workflowCard struct {
 	app.Session
 	deleted, activation, confirmation string
-	event                             sgp22v3.EventEntry
+	event                             sgp22.EventEntry
 	strong                            bool
 }
 
@@ -25,7 +24,7 @@ func (c *workflowCard) Delete(id string) error { c.deleted = id; return nil }
 func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
 	c.activation = code
 	opts.OnProgress(lpa.DownloadStageAuthenticateClient)
-	if err := opts.Confirm(ctx, &sgp22v3.ProfileInfo{ProfileFields: sgp22v3.ProfileFields{ProfileName: "Travel", ServiceProviderName: "Carrier"}, ServiceProviderMessage: &sgp22v3.LocalisedTextMessage{LanguageTag: "en", Message: "Carrier terms\nconfirm"}}, c.strong); err != nil {
+	if err := opts.Confirm(ctx, &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Carrier", V3: sgp22.ProfileV3Fields{ServiceProviderMessage: &sgp22.LocalisedTextMessage{LanguageTag: "en", Message: "Carrier terms\nconfirm"}}}, c.strong); err != nil {
 		return app.InstallResult{}, err
 	}
 	var err error
@@ -35,9 +34,9 @@ func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.Down
 	}
 	return app.InstallResult{Installed: true, NotificationPending: true, ISDPAID: "01"}, lpa.ErrNotificationPending
 }
-func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22v3.EventEntry, opts *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22v3.EventEntry, app.InstallResult, error) {
+func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22.EventEntry, opts *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22.EventEntry, app.InstallResult, error) {
 	c.event = e
-	return []sgp22v3.EventEntry{{Address: "next.example.com", EventID: "next"}}, app.InstallResult{}, nil
+	return []sgp22.EventEntry{{Address: "next.example.com", EventID: "next"}}, app.InstallResult{}, nil
 }
 
 func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {

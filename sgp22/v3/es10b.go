@@ -21,17 +21,11 @@ const (
 
 type ListNotificationResponse = sgp22.ListNotificationResponse[NotificationEvent]
 type LoadBoundProfilePackageResponse struct {
-	sgp22.LoadBoundProfilePackageResponse[NotificationEvent]
-	// RPMPending reports the follow-up RPM operation announced by the signed download session.
-	RPMPending bool
+	sgp22.LoadBoundProfilePackageResponse
 }
 
 func (r *LoadBoundProfilePackageResponse) UnmarshalBERTLV(t *bertlv.TLV) error {
-	if err := r.LoadBoundProfilePackageResponse.UnmarshalBERTLV(t); err != nil {
-		return err
-	}
-	r.RPMPending = false
-	return nil
+	return r.LoadBoundProfilePackageResponse.Decode(t, sgp22.NotificationEventRPMResult)
 }
 
 func (r *LoadBoundProfilePackageResponse) UnmarshalBinary(data []byte) error {
@@ -89,8 +83,8 @@ type AuthenticateServerRequest struct {
 	Capabilities               DeviceCapabilities
 }
 
-func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest {
-	return &ES9AuthenticateClientRequest{TransactionID: r.TransactionID, DeleteNotificationForDC: r.DeleteNotificationForDC}
+func (r *AuthenticateServerRequest) CardResponse() *sgp22.AuthenticateClientRequest {
+	return &sgp22.AuthenticateClientRequest{TransactionID: r.TransactionID, DeleteNotificationForDC: r.DeleteNotificationForDC}
 }
 
 func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {

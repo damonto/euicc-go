@@ -9,6 +9,7 @@ import (
 	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
@@ -27,7 +28,7 @@ type InstallResult struct {
 }
 
 // ProviderMessage formats provider-controlled text for display during consent.
-func ProviderMessage(m *sgp22v3.LocalisedTextMessage) string {
+func ProviderMessage(m *sgp22.LocalisedTextMessage) string {
 	if m == nil {
 		return ""
 	}
@@ -99,14 +100,20 @@ func RPMResultLines(results []lpa.RPMResult) []string {
 	return lines
 }
 
-func ParseDeviceInfo(identifier string) (lpa.DeviceInfo, error) {
+func ParseDeviceInfo(identifier string, version lpa.Version) (lpa.DeviceInfo, error) {
 	if len(identifier) == 8 {
 		if _, err := sgp22.NewTAC(identifier); err != nil {
 			return lpa.DeviceInfo{}, err
 		}
 		return lpa.DeviceInfo{TAC: identifier}, nil
 	}
-	if _, err := sgp22v3.NewIMEI(identifier); err != nil {
+	var err error
+	if version == lpa.V2 {
+		_, err = sgp22v2.NewIMEI(identifier)
+	} else {
+		_, err = sgp22v3.NewIMEI(identifier)
+	}
+	if err != nil {
 		return lpa.DeviceInfo{}, errors.New("enter an 8-digit TAC or 15-digit IMEI")
 	}
 	return lpa.DeviceInfo{IMEI: identifier}, nil
@@ -155,7 +162,7 @@ func (s *cardSession) SendNotifications(ctx context.Context) error {
 
 func (s *cardSession) deviceInfo(device lpa.DeviceInfo) lpa.DeviceInfo {
 	if s.target.MEP != iso7816.SEP {
-		device.Capabilities.FormFactor = 1 // SGP.22 §2.12 restricts MEP to non-removable eUICCs.
+		device.Capabilities.V3.FormFactor = 1 // SGP.22 §2.12 restricts MEP to non-removable eUICCs.
 	}
 	return device
 }
@@ -169,7 +176,7 @@ func (s *cardSession) terminalOptions(opts *lpa.DownloadOptions) (*lpa.DownloadO
 	return &options, nil
 }
 
-func installOutcome(receipt *sgp22v3.LoadBoundProfilePackageResponse, err error) InstallResult {
+func installOutcome(receipt *sgp22.LoadBoundProfilePackageResponse, err error) InstallResult {
 	out := InstallResult{NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}
 	// The LPA can also return a receipt for a mismatched transaction. Only
 	// trust a successful card decision after the transaction checks passed.
@@ -249,11 +256,11 @@ func (s *cardSession) Transfer(ctx context.Context, id string, opts lpa.Transfer
 	return string(text), err
 }
 
-func eventList(raw []*sgp22v3.EventEntry) []sgp22v3.EventEntry {
+func eventList(raw []*sgp22.EventEntry) []sgp22.EventEntry {
 	if raw == nil {
 		return nil
 	}
-	entries := make([]sgp22v3.EventEntry, 0, len(raw))
+	entries := make([]sgp22.EventEntry, 0, len(raw))
 	for _, entry := range raw {
 		if entry != nil {
 			entries = append(entries, *entry)
@@ -262,7 +269,7 @@ func eventList(raw []*sgp22v3.EventEntry) []sgp22v3.EventEntry {
 	return entries
 }
 
-func (s *cardSession) DiscoverEvents(ctx context.Context, host string, device lpa.DeviceInfo) ([]sgp22v3.EventEntry, error) {
+func (s *cardSession) DiscoverEvents(ctx context.Context, host string, device lpa.DeviceInfo) ([]sgp22.EventEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -280,10 +287,14 @@ func (s *cardSession) DiscoverEvents(ctx context.Context, host string, device lp
 	return eventList(entries), err
 }
 
-func (s *cardSession) ProcessEvent(ctx context.Context, event sgp22v3.EventEntry, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) ([]sgp22v3.EventEntry, InstallResult, error) {
+func (s *cardSession) ProcessEvent(ctx context.Context, event sgp22.EventEntry, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) ([]sgp22.EventEntry, InstallResult, error) {
 	options, err := s.terminalOptions(opts)
 	if err != nil {
 		return nil, InstallResult{}, err
+	}
+	if s.target.Version == lpa.V2 {
+		entries, receipt, err := s.client.ProcessEvent(ctx, event, options)
+		return eventList(entries), installOutcome(receipt, err), err
 	}
 	rpm.TargetPort = s.target.Port
 	result, err := s.client.ProcessManagementEvent(ctx, event, options, rpm)

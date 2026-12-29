@@ -15,16 +15,16 @@ func TestProfilePortIsEditionSpecific(t *testing.T) {
 	port := bertlv.NewValue(sgp22v3.TagEnabledOnESIMPort, []byte{2})
 	item := bertlv.NewChildren(bertlv.Private.Constructed(3), port,
 		bertlv.NewValue(sgp22v3.TagEnabledOnESIMPort, []byte{32}))
-	var legacy sgp22v2.ProfileInfo
+	var legacy sgp22.ProfileInfo
 	var current sgp22v3.ProfileInfo
-	if err := current.UnmarshalBERTLV(item); err != nil || !current.HasField(sgp22v3.TagEnabledOnESIMPort) || current.EnabledOnESIMPort == nil || *current.EnabledOnESIMPort != 2 {
-		t.Fatalf("v3 profile port = %v, error = %v", current.EnabledOnESIMPort, err)
+	if err := current.UnmarshalBERTLV(item); err != nil || !current.HasField(sgp22v3.TagEnabledOnESIMPort) || current.V3.EnabledOnESIMPort == nil || *current.V3.EnabledOnESIMPort != 2 {
+		t.Fatalf("v3 profile port = %v, error = %v", current.V3.EnabledOnESIMPort, err)
 	}
 	port.Value = []byte{32}
 	if err := legacy.UnmarshalBERTLV(item); err != nil {
 		t.Fatalf("v2 rejected unknown profile field: %v", err)
 	}
-	if err := current.UnmarshalBERTLV(item); err == nil || *current.EnabledOnESIMPort != 2 {
+	if err := current.UnmarshalBERTLV(item); err == nil || *current.V3.EnabledOnESIMPort != 2 {
 		t.Fatalf("invalid v3 port replaced previous response: %+v, %v", current, err)
 	}
 }
@@ -41,6 +41,29 @@ func TestRPMNotificationEventIsEditionSpecific(t *testing.T) {
 	}
 	if _, err := sgp22.NotificationEvent(7).MarshalBinary(); err == nil {
 		t.Fatal("v2 encoded rpmResult")
+	}
+}
+
+func TestCommonNotificationFiltersHaveSameEncoding(t *testing.T) {
+	legacy, err := (&sgp22v2.ListNotificationRequest{
+		Filter: map[sgp22.NotificationEvent]bool{sgp22.NotificationEventInstall: true, sgp22.NotificationEventDelete: true},
+	}).MarshalBERTLV()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := (&sgp22v3.ListNotificationRequest{
+		Filter: map[sgp22v3.NotificationEvent]bool{sgp22v3.NotificationEventInstall: true, sgp22v3.NotificationEventDelete: true},
+	}).MarshalBERTLV()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Wire, err := legacy.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3Wire, err := current.Bytes()
+	if err != nil || !bytes.Equal(v2Wire, v3Wire) {
+		t.Fatalf("common filter encodings: v2=%x v3=%x err=%v", v2Wire, v3Wire, err)
 	}
 }
 
@@ -109,13 +132,13 @@ func TestQueuedRPMResultByEdition(t *testing.T) {
 	reply := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1),
 		bertlv.NewChildren(bertlv.ContextSpecific.Constructed(0), metadata), signature)
 	var current sgp22v3.PendingNotification
-	if err := current.UnmarshalBERTLV(reply); err != nil || current.Notification.ProfileManagementOperation != sgp22v3.NotificationEventRPMResult {
+	if err := current.UnmarshalBERTLV(reply); err != nil || current.Notification.ProfileManagementOperation != sgp22.NotificationEventRPMResult {
 		t.Fatalf("v3 RPM result: %+v, %v", current, err)
 	}
 	if installed, err := current.InstallationResult(); installed != nil || err != nil {
 		t.Fatalf("RPM result reported as installation: %+v, %v", installed, err)
 	}
-	var legacy sgp22v2.PendingNotification
+	var legacy sgp22.PendingNotification
 	if err := legacy.UnmarshalBERTLV(reply); !errors.Is(err, sgp22.ErrUnexpectedTag) {
 		t.Fatalf("v2 RPM result: %v", err)
 	}

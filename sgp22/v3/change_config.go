@@ -8,12 +8,7 @@ import (
 var TagDeviceChangeConfiguration = bertlv.ContextSpecific.Constructed(32)
 var TagEnabledOnESIMPort = bertlv.ContextSpecific.Primitive(36)
 
-// DeviceChangeConfiguration holds the selected requestToDp or usingStoredAc branch.
-type DeviceChangeConfiguration struct {
-	SMDPAddress, ActivationCode                string
-	AllowedCI                                  []byte
-	EIDRequired, TACRequired, DeleteOldProfile bool
-}
+type DeviceChangeConfiguration = sgp22.DeviceChangeConfiguration
 
 func decodeChangeConfig(field *bertlv.TLV) (*DeviceChangeConfiguration, error) {
 	if len(field.Children) != 1 {

@@ -44,6 +44,18 @@ func TestValidCommand(t *testing.T) {
 	}
 }
 
+func TestDiscoveryArguments(t *testing.T) {
+	args := []string{"--identity", "12345678", "discovery"}
+	list, err := Parse(append(append([]string{}, args...), "list", "root.example"))
+	if err != nil || list.version != lpa.V2 || list.server != "root.example" {
+		t.Fatalf("v2 discovery list: %+v, %v", list, err)
+	}
+	process, err := Parse(append(args, "process", "dp.example", "order"))
+	if err != nil || process.version != lpa.V2 || process.eventID != "order" || process.eventType != 0 {
+		t.Fatalf("v2 discovery process: %+v, %v", process, err)
+	}
+}
+
 func TestInvalidUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"--rsp-version", "auto"}, {"--rsp-version=bad", "--rsp-version=v3"},

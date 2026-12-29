@@ -16,10 +16,14 @@ func (n SequenceNumber) MarshalBinary() ([]byte, error) {
 type NotificationEvent byte
 
 const (
-	NotificationEventInstall NotificationEvent = 0
-	NotificationEventEnable  NotificationEvent = 1
-	NotificationEventDisable NotificationEvent = 2
-	NotificationEventDelete  NotificationEvent = 3
+	NotificationEventInstall    NotificationEvent = 0
+	NotificationEventEnable     NotificationEvent = 1
+	NotificationEventDisable    NotificationEvent = 2
+	NotificationEventDelete     NotificationEvent = 3
+	NotificationEventRPMEnable  NotificationEvent = 4
+	NotificationEventRPMDisable NotificationEvent = 5
+	NotificationEventRPMDelete  NotificationEvent = 6
+	NotificationEventRPMResult  NotificationEvent = 7
 )
 
 func (NotificationEvent) MaxEvent() byte { return byte(NotificationEventDelete) }
@@ -36,7 +40,8 @@ type NotificationEventCode interface {
 }
 
 func DecodeNotificationEvent[E NotificationEventCode](n *E, data []byte) error {
-	events, err := notificationEvents[E](data)
+	var event E
+	events, err := notificationEvents[E](data, event.MaxEvent())
 	if err != nil {
 		return err
 	}
@@ -56,18 +61,23 @@ func EncodeNotificationEvent[E NotificationEventCode](n E) ([]byte, error) {
 	return primitive.MarshalNamedBits(bits).MarshalBinary()
 }
 
-type NotificationConfiguration[E NotificationEventCode] struct {
-	ProfileManagementOperations []E
+type NotificationConfiguration struct {
+	ProfileManagementOperations []NotificationEvent
 	Address                     string
 }
 
-type NotificationConfigurationInfo[E NotificationEventCode] []*NotificationConfiguration[E]
+type NotificationConfigurationInfo []*NotificationConfiguration
 
-func (n *NotificationConfigurationInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+func (n *NotificationConfigurationInfo) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return n.Decode(tlv, NotificationEventDelete)
+}
+
+// Decode reads the notification configuration using the edition's event range.
+func (n *NotificationConfigurationInfo) Decode(tlv *bertlv.TLV, maxEvent NotificationEvent) error {
 	if tlv == nil || !tlv.Tag.Equal(TagNotificationConfigurationInfo) {
 		return ErrUnexpectedTag
 	}
-	configs := make(NotificationConfigurationInfo[E], 0, len(tlv.Children))
+	configs := make(NotificationConfigurationInfo, 0, len(tlv.Children))
 	for _, child := range tlv.Children {
 		if child == nil || !child.Tag.If(bertlv.Universal, bertlv.Constructed, 16) {
 			return ErrUnexpectedTag
@@ -77,11 +87,11 @@ func (n *NotificationConfigurationInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) erro
 		if operation == nil || address == nil {
 			return ErrUnexpectedTag
 		}
-		events, err := notificationEvents[E](operation.Value)
+		events, err := notificationEvents[NotificationEvent](operation.Value, byte(maxEvent))
 		if err != nil {
 			return err
 		}
-		configs = append(configs, &NotificationConfiguration[E]{
+		configs = append(configs, &NotificationConfiguration{
 			Address:                     string(address.Value),
 			ProfileManagementOperations: events,
 		})
@@ -90,18 +100,17 @@ func (n *NotificationConfigurationInfo[E]) UnmarshalBERTLV(tlv *bertlv.TLV) erro
 	return nil
 }
 
-func notificationEvents[E NotificationEventCode](data []byte) ([]E, error) {
+func notificationEvents[E ~byte](data []byte, maxEvent byte) ([]E, error) {
 	var bits []bool
 	if err := primitive.UnmarshalBitString(&bits).UnmarshalBinary(data); err != nil {
 		return nil, err
 	}
-	var event E
-	events := make([]E, 0, int(event.MaxEvent())+1)
+	events := make([]E, 0, int(maxEvent)+1)
 	for index, bit := range bits {
 		if !bit {
 			continue
 		}
-		if index > int(event.MaxEvent()) {
+		if index > int(maxEvent) {
 			return nil, errors.New("invalid notification event")
 		}
 		events = append(events, E(index))
@@ -112,14 +121,19 @@ func notificationEvents[E NotificationEventCode](data []byte) ([]E, error) {
 	return events, nil
 }
 
-type NotificationMetadata[E NotificationEventCode] struct {
+type NotificationMetadata struct {
 	SequenceNumber             SequenceNumber
-	ProfileManagementOperation E
+	ProfileManagementOperation NotificationEvent
 	Address                    string
 	ICCID                      ICCID
 }
 
-func (n *NotificationMetadata[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+func (n *NotificationMetadata) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return n.Decode(tlv, NotificationEventDelete)
+}
+
+// Decode reads metadata with the notification events allowed by the protocol edition.
+func (n *NotificationMetadata) Decode(tlv *bertlv.TLV, maxEvent NotificationEvent) error {
 	if tlv == nil || !tlv.Tag.If(bertlv.ContextSpecific, bertlv.Constructed, 47) {
 		return ErrUnexpectedTag
 	}
@@ -127,7 +141,7 @@ func (n *NotificationMetadata[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if address == nil {
 		return ErrUnexpectedTag
 	}
-	parsed := NotificationMetadata[E]{Address: string(address.Value)}
+	parsed := NotificationMetadata{Address: string(address.Value)}
 	if err := tlv.First(bertlv.ContextSpecific.Primitive(0)).
 		UnmarshalValue(primitive.UnmarshalInt(&parsed.SequenceNumber)); err != nil {
 		return err
@@ -139,19 +153,29 @@ func (n *NotificationMetadata[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	if event == nil {
 		return ErrUnexpectedTag
 	}
-	if err := DecodeNotificationEvent(&parsed.ProfileManagementOperation, event.Value); err != nil {
+	events, err := notificationEvents[NotificationEvent](event.Value, byte(maxEvent))
+	if err != nil {
 		return err
 	}
+	if len(events) != 1 {
+		return errors.New("notification event has multiple bits set")
+	}
+	parsed.ProfileManagementOperation = events[0]
 	*n = parsed
 	return nil
 }
 
-type PendingNotification[E NotificationEventCode] struct {
+type PendingNotification struct {
 	PendingNotification *bertlv.TLV
-	Notification        *NotificationMetadata[E]
+	Notification        *NotificationMetadata
 }
 
-func (p *PendingNotification[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+func (p *PendingNotification) UnmarshalBERTLV(tlv *bertlv.TLV) error {
+	return p.Decode(tlv, NotificationEventDelete)
+}
+
+// Decode reads a pending profile notification using the edition's event range.
+func (p *PendingNotification) Decode(tlv *bertlv.TLV, maxEvent NotificationEvent) error {
 	if tlv == nil || len(tlv.Children) == 0 {
 		return errors.New("notification does not exist")
 	}
@@ -167,29 +191,29 @@ func (p *PendingNotification[E]) UnmarshalBERTLV(tlv *bertlv.TLV) error {
 	default:
 		return ErrUnexpectedTag
 	}
-	var notification NotificationMetadata[E]
-	if err := notification.UnmarshalBERTLV(metadata); err != nil {
+	var notification NotificationMetadata
+	if err := notification.Decode(metadata, maxEvent); err != nil {
 		return err
 	}
-	*p = PendingNotification[E]{PendingNotification: tlv, Notification: &notification}
+	*p = PendingNotification{PendingNotification: tlv, Notification: &notification}
 	return nil
 }
 
-func (*NotificationMetadata[E]) Tag() bertlv.Tag { return bertlv.ContextSpecific.Constructed(47) }
+func (*NotificationMetadata) Tag() bertlv.Tag { return bertlv.ContextSpecific.Constructed(47) }
 
 // InstallationResult decodes the queued signed result just as DownloadProfile
 // does. Other notifications return (nil, nil). A card-reported installation
 // failure returns both the result and a *LoadBoundProfilePackageError.
-func (p PendingNotification[E]) InstallationResult() (*LoadBoundProfilePackageResponse[E], error) {
+func (p PendingNotification) InstallationResult() (*LoadBoundProfilePackageResponse, error) {
 	raw := p.PendingNotification
 	if raw == nil {
 		return nil, ErrUnexpectedTag
 	}
-	if raw.Tag.Equal(bertlv.Universal.Constructed(16)) {
+	if raw.Tag.Equal(bertlv.Universal.Constructed(16)) || raw.Tag.Equal(bertlv.ContextSpecific.Constructed(1)) {
 		return nil, nil
 	}
-	var result LoadBoundProfilePackageResponse[E]
-	if err := result.UnmarshalBERTLV(raw); err != nil {
+	var result LoadBoundProfilePackageResponse
+	if err := result.Decode(raw, NotificationEventRPMResult); err != nil {
 		return nil, err
 	}
 	return &result, result.Valid()

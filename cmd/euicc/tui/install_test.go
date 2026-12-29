@@ -10,7 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 type installTestCard struct {
@@ -24,7 +24,7 @@ func (c *installTestCard) FreeStorageBytes() (uint64, error) { return 4096, nil 
 func (c *installTestCard) Download(ctx context.Context, _ string, o *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
 	c.downloads++
 	o.OnProgress(lpa.DownloadStageAuthenticateClient)
-	if err := o.Confirm(ctx, &sgp22v3.ProfileInfo{ProfileFields: sgp22v3.ProfileFields{ProfileName: "Travel", ServiceProviderName: "Sample"}}, false); err != nil {
+	if err := o.Confirm(ctx, &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Sample"}, false); err != nil {
 		return app.InstallResult{}, err
 	}
 	code, err := o.GetConfirmationCode(ctx)
@@ -38,16 +38,16 @@ func (c *installTestCard) Download(ctx context.Context, _ string, o *lpa.Downloa
 }
 
 func (c *installTestCard) SendNotifications(context.Context) error { c.sends++; return nil }
-func (c *installTestCard) DiscoverEvents(_ context.Context, host string, device lpa.DeviceInfo) ([]sgp22v3.EventEntry, error) {
+func (c *installTestCard) DiscoverEvents(_ context.Context, host string, device lpa.DeviceInfo) ([]sgp22.EventEntry, error) {
 	if host != "" || device.TAC != "01234567" {
 		return nil, errors.New("unexpected discovery request")
 	}
-	return []sgp22v3.EventEntry{{Address: "nested.example", EventID: "first"}}, nil
+	return []sgp22.EventEntry{{Address: "nested.example", EventID: "first"}}, nil
 }
-func (c *installTestCard) ProcessEvent(_ context.Context, ev sgp22v3.EventEntry, _ *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22v3.EventEntry, app.InstallResult, error) {
+func (c *installTestCard) ProcessEvent(_ context.Context, ev sgp22.EventEntry, _ *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22.EventEntry, app.InstallResult, error) {
 	c.processed = append(c.processed, ev.EventID)
 	if ev.EventID == "first" {
-		return []sgp22v3.EventEntry{{Address: "install.example", EventID: "second"}}, app.InstallResult{}, nil
+		return []sgp22.EventEntry{{Address: "install.example", EventID: "second"}}, app.InstallResult{}, nil
 	}
 	return nil, app.InstallResult{Installed: true}, nil
 }
@@ -64,9 +64,6 @@ func newInstallHarness(t *testing.T, card app.Session, discovery bool) *installH
 	m := newModel(nil)
 	m.busy = ""
 	m.conn.card = card
-	if discovery {
-		m.version = lpa.V3
-	}
 	m.startInstall(discovery)
 	t.Cleanup(m.cancelInstall)
 	return &installHarness{t: t, m: m, msgs: make(chan tea.Msg, 16)}

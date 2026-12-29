@@ -21,22 +21,19 @@ func (r *EuiccConfiguredAddressesRequest) CardResponse() *EuiccConfiguredAddress
 }
 
 type EuiccConfiguredAddressesResponse struct {
-	sgp22.EuiccConfiguredAddressesResponse
-	AdditionalRootSMDSAddresses []string
-	AllowedCIPKID               []byte
-	CIList                      []ConfiguredCI
+	sgp22.ConfiguredAddresses
 }
 
-type ConfiguredCI struct {
-	KeyID []byte
-	Name  string
-}
+func (*EuiccConfiguredAddressesResponse) Valid() error { return nil }
 
 func (r *EuiccConfiguredAddressesResponse) UnmarshalBERTLV(tlv *bertlv.TLV) error {
-	var response EuiccConfiguredAddressesResponse
-	if err := response.EuiccConfiguredAddressesResponse.UnmarshalBERTLV(tlv); err != nil {
+	var addresses sgp22.EuiccConfiguredAddressesResponse
+	if err := addresses.UnmarshalBERTLV(tlv); err != nil {
 		return err
 	}
+	var response EuiccConfiguredAddressesResponse
+	response.DefaultSMDPAddress = addresses.DefaultSMDPAddress
+	response.RootSMDSAddress = addresses.RootSMDSAddress
 	if addresses := tlv.First(bertlv.ContextSpecific.Constructed(2)); addresses != nil {
 		for _, addr := range addresses.Children {
 			if addr == nil || !addr.Tag.Equal(bertlv.Universal.Primitive(12)) || !utf8.Valid(addr.Value) {
@@ -61,7 +58,7 @@ func (r *EuiccConfiguredAddressesResponse) UnmarshalBERTLV(tlv *bertlv.TLV) erro
 			if key == nil || len(key.Value) != 20 || name == nil || !utf8.Valid(name.Value) {
 				return sgp22.ErrUnexpectedTag
 			}
-			response.CIList = append(response.CIList, ConfiguredCI{KeyID: bytes.Clone(key.Value), Name: string(name.Value)})
+			response.CIList = append(response.CIList, sgp22.ConfiguredCI{KeyID: bytes.Clone(key.Value), Name: string(name.Value)})
 		}
 	}
 	*r = response

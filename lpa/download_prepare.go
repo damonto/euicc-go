@@ -10,7 +10,7 @@ import (
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOptions, prepare *sgp22v3.PrepareDownloadRequest) error {
+func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOptions, prepare *prepareDownloadRequest) error {
 	signedID := prepare.Signed2.First(bertlv.ContextSpecific.Primitive(0))
 	if signedID == nil || !bytes.Equal(signedID.Value, session.id) {
 		return session.cancel(sgp22.CancelSessionReasonUndefined, errors.New("signed download transaction ID mismatch"))
@@ -25,6 +25,7 @@ func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOpti
 	if prepare.ProfileMetadata.First(bertlv.ContextSpecific.Constructed(28)) != nil {
 		return session.cancel(sgp22v3.CancelSessionReasonLPRNotSupported, errors.New("profile requires LPA proxy"))
 	}
+	// The user must see optional consent metadata even with v2 authentication.
 	var info sgp22v3.ProfileInfo
 	if err := info.UnmarshalBERTLV(prepare.ProfileMetadata.Clone()); err != nil {
 		return session.cancel(metadataReason(err), err)
@@ -36,7 +37,7 @@ func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOpti
 		}
 		return session.cancel(reason, errors.New("empty profile or service provider name"))
 	}
-	strong, err := session.client.checkPolicy(&info)
+	strong, err := session.client.checkPolicy(&info.ProfileInfo)
 	if errors.Is(err, sgp22.ErrPolicyNotAllowed) {
 		return session.cancel(sgp22.CancelSessionReasonPPRNotAllowed, err)
 	}
@@ -53,7 +54,7 @@ func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOpti
 	if opts.Confirm == nil {
 		return session.cancel(sgp22.CancelSessionReasonPostponed, errors.New("download confirmation required"))
 	}
-	err = opts.Confirm(ctx, &info, strong)
+	err = opts.Confirm(ctx, &info.ProfileInfo, strong)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -66,7 +67,7 @@ func (session rspSession) prepareRequest(ctx context.Context, opts *DownloadOpti
 	return session.collectCode(ctx, opts, prepare)
 }
 
-func (session rspSession) collectCode(ctx context.Context, opts *DownloadOptions, prepare *sgp22v3.PrepareDownloadRequest) error {
+func (session rspSession) collectCode(ctx context.Context, opts *DownloadOptions, prepare *prepareDownloadRequest) error {
 	if opts.GetConfirmationCode == nil {
 		return session.cancel(sgp22.CancelSessionReasonPostponed, errors.New("confirmation code required"))
 	}
@@ -84,7 +85,7 @@ func (session rspSession) collectCode(ctx context.Context, opts *DownloadOptions
 	return nil
 }
 
-func (c *Client) checkPolicy(info *sgp22v3.ProfileInfo) (bool, error) {
+func (c *Client) checkPolicy(info *sgp22.ProfileInfo) (bool, error) {
 	p := info.ProfilePolicyRules
 	if !p.DisablingNotAllowed && !p.DeletionNotAllowed {
 		return false, nil

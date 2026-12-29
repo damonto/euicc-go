@@ -15,7 +15,6 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
@@ -41,7 +40,7 @@ func TestSegmentedBoundProfilePackage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, info := range []bertlv.Unmarshaler{new(sgp22v2.ProfileInfo), new(sgp22v3.ProfileInfo)} {
+			for _, info := range []bertlv.Unmarshaler{new(sgp22.ProfileInfo), new(sgp22v3.ProfileInfo)} {
 				if err := info.UnmarshalBERTLV(meta); err != nil {
 					t.Fatalf("%T: %v", info, err)
 				}

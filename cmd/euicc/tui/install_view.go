@@ -70,7 +70,7 @@ func (m *model) installPane(width, height int) []string {
 		}
 		if f.page == identityPage {
 			label, hint = "Device identity · removable eUICC", "Enter the device’s 8-digit TAC or 15-digit IMEI."
-			if m.target.MEP != iso7816.SEP || f.device.Capabilities.FormFactor == 1 {
+			if m.target.MEP != iso7816.SEP || f.device.Capabilities.V3.FormFactor == 1 {
 				label = "Device identity · fixed eUICC"
 			}
 			value = strings.Repeat("•", min(width, utf8.RuneCountInString(value)))

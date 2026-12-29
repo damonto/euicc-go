@@ -21,13 +21,13 @@ func (c Client) PollProfile(ctx context.Context, iccid sgp22.ICCID, opts RPMOpti
 	if err != nil {
 		return nil, err
 	}
-	config := profile.RPMConfiguration
+	config := profile.V3.RPMConfiguration
 	if config == nil || !validFQDN(config.PollingAddress) {
 		return nil, errors.New("profile has no valid RPM polling address")
 	}
 	c.HTTP = c.HTTP.WithContext(ctx)
 	allowedCI := strings.ToUpper(hex.EncodeToString(config.AllowedCI))
-	events := []*sgp22v3.EventEntry{{Address: config.PollingAddress, EventType: 2}}
+	events := []*sgp22.EventEntry{{Address: config.PollingAddress, EventType: 2}}
 	visited := make(map[[3]string]bool)
 	var results []RPMResult
 	for len(events) > 0 {
@@ -51,22 +51,22 @@ func (c Client) PollProfile(ctx context.Context, iccid sgp22.ICCID, opts RPMOpti
 			if err != nil {
 				return results, err
 			}
-			if resp.Kind == sgp22v3.AuthenticationEvents {
-				events = append(resp.EventEntries, events...)
+			if found, ok := resp.operation.(discoveryEvents); ok {
+				events = append(found, events...)
 				break
 			}
-			outcome, pending, err := c.executeRPM(ctx, address, resp, opts)
+			outcome, nextCI, err := resp.executeRPM(ctx, opts)
 			if outcome != nil {
 				results = append(results, *outcome)
 			}
 			if err != nil {
 				return results, err
 			}
-			if !pending {
+			if nextCI == "" {
 				break
 			}
-			event = sgp22v3.EventEntry{Address: address.Host, EventType: 2}
-			ci = resp.PendingRPMCI
+			event = sgp22.EventEntry{Address: address.Host, EventType: 2}
+			ci = nextCI
 		}
 	}
 	return results, nil
