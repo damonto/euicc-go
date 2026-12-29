@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/lpa"
 )
 
 type backendStub struct {
@@ -84,13 +85,47 @@ func TestProfileQueries(t *testing.T) {
 	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 || out.String() != "[]\n" || diag.Len() != 0 {
 		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
 	}
+	if b.target.Version != lpa.V2 {
+		t.Fatalf("default RSP version = %v", b.target.Version)
+	}
 	out.Reset()
 	b.card.profiles = []app.Profile{{ICCID: "0123456789012345678", Name: "test"}}
+	query = append([]string{"--rsp-version", "v3"}, query...)
 	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 || !strings.Contains(out.String(), "\"iccid\":\"0123456789012345678\"") {
 		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
 	}
+	if b.target.Version != lpa.V3 {
+		t.Fatalf("explicit RSP version = %v", b.target.Version)
+	}
 	if b.card.closes != 2 {
 		t.Fatalf("closed %d sessions", b.card.closes)
+	}
+}
+
+func TestV3CommandsRequireOptInBeforeDeviceAccess(t *testing.T) {
+	const id = "8944476500001224158"
+	notification := "BF6346BF2F005F3740" + strings.Repeat("00", 64)
+	for _, command := range [][]string{
+		{"discovery", "list"},
+		{"discovery", "process", "dp.example", "event", "1.2.3", "1"},
+		{"rpm", "run", "--default"},
+		{"profile", "update", id},
+		{"profile", "transfer", id},
+		{"profile", "recover", id},
+		{"profile", "download", "--activation-code", "1$dp.example$ORDER$$$$" + notification},
+	} {
+		t.Run(strings.Join(command[:2], " "), func(t *testing.T) {
+			args := append([]string{"--identity", "12345678"}, command...)
+			var b backendStub
+			var out, diag bytes.Buffer
+			code := Run(t.Context(), args, strings.NewReader(""), &out, &diag, &b)
+			if code != 2 || b.scans != 0 || b.target != (app.Target{}) || !strings.Contains(diag.String(), "--rsp-version v3") {
+				t.Fatalf("exit %d, scans %d, target %+v, diagnostic %q", code, b.scans, b.target, diag.String())
+			}
+			if _, err := Parse(append([]string{"--rsp-version", "v3"}, args...)); err != nil {
+				t.Fatalf("v3: %v", err)
+			}
+		})
 	}
 }
 
@@ -152,7 +187,7 @@ func TestProfileDetailOutput(t *testing.T) {
 	card := &profileDetailCard{profile: app.Profile{ICCID: id, Name: name}}
 	for _, asJSON := range []bool{false, true} {
 		var out bytes.Buffer
-		cmd := command{name: "profile show", iccid: id, json: asJSON}
+		cmd := Command{name: "profile show", iccid: id, json: asJSON}
 		if err := cmd.execute(t.Context(), card, strings.NewReader(""), &out, &out); err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +210,7 @@ func (c *partialCardInfo) CardInfo() (app.CardInfo, error) {
 
 func TestCardInfoWritesPartialJSONOnError(t *testing.T) {
 	var out, diag bytes.Buffer
-	err := (command{name: "card info", json: true}).execute(t.Context(), &partialCardInfo{}, strings.NewReader(""), &out, &diag)
+	err := (Command{name: "card info", json: true}).execute(t.Context(), &partialCardInfo{}, strings.NewReader(""), &out, &diag)
 	if err == nil || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), `"eid":"1234"`) || !strings.Contains(out.String(), `"read_errors"`) {
 		t.Fatalf("partial JSON: %s, %v", out.String(), err)
 	}
@@ -185,10 +220,10 @@ func TestDeviceListShowsNameAndActiveProfile(t *testing.T) {
 	modem := app.Device{Driver: "qmi", Device: "/dev/cdc-wdm0", Name: "USB modem"}
 	id := "89012345678901234567"
 	b := &backendStub{devices: []app.Device{modem}, previews: map[app.Target][]app.ActiveProfile{
-		{Device: modem}: {{Slot: 2, Nickname: "My line", Name: "Travel", Provider: "Example", ICCID: id}},
+		{Device: modem, Version: lpa.V3}: {{Slot: 2, Nickname: "My line", Name: "Travel", Provider: "Example", ICCID: id}},
 	}}
 	for _, asJSON := range []bool{false, true} {
-		args := []string{"device", "list"}
+		args := []string{"--rsp-version", "v3", "device", "list"}
 		if asJSON {
 			args = append(args, "--json")
 		}

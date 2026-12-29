@@ -18,6 +18,10 @@ type previewResult struct {
 	preview devicePreview
 }
 
+func (m *model) previewTarget(d app.Device, slot int) app.Target {
+	return app.Target{Device: d, Slot: slot, Version: m.version}
+}
+
 func (m *model) stopPreviews() {
 	if m.previewCancel != nil {
 		m.previewCancel()
@@ -38,7 +42,7 @@ func (m *model) nextPreview() tea.Cmd {
 	case devicesScreen:
 		for offset := range len(m.devices) {
 			d := m.devices[(m.cursor+offset)%len(m.devices)]
-			candidate := app.Target{Device: d}
+			candidate := m.previewTarget(d, 0)
 			if _, done := m.devicePreviews[candidate]; !done {
 				target = candidate
 				break
@@ -49,7 +53,7 @@ func (m *model) nextPreview() tea.Cmd {
 		if !ok {
 			return nil
 		}
-		target = app.Target{Device: m.target.Device, Slot: slot}
+		target = m.previewTarget(m.target.Device, slot)
 	default:
 		return nil
 	}

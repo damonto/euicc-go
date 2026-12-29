@@ -14,7 +14,7 @@ import (
 // the selected profile. A signed SM-DS event carries its issuer into the next
 // authentication. Every session includes the selected ICCID.
 func (c Client) PollProfile(ctx context.Context, iccid sgp22.ICCID, opts RPMOptions) ([]RPMResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	profile, err := c.selectedProfile(iccid, sgp22v3.TagRPMConfiguration)

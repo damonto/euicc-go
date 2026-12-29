@@ -31,6 +31,10 @@ func readEID(readerName string) ([]byte, error) {
 ```
 
 Use the same client to list installed profiles with `client.ListProfile(nil, nil)`.
+RSP authentication defaults to `lpa.V2` (SGP.22 v2.5). To use v3.1, set
+`Version: lpa.V3` in `lpa.Options` when creating the client. The selection
+stays fixed regardless of the card or server. Signed SM-DS discovery, remote
+profile management, transfer and recovery require `lpa.V3`.
 See the [LPA package](lpa) for other operations and the [drivers](driver) for AT, MBIM, QMI, and QRTR modem connections.
 
 ## Terminal tool

@@ -246,7 +246,7 @@ func (m *model) installSubmit() tea.Cmd {
 	f := m.install
 	switch f.page {
 	case activationPage:
-		if !f.form.submit(f) {
+		if !f.form.submit(f, m.version) {
 			return nil
 		}
 	case matchingPage:
@@ -255,7 +255,7 @@ func (m *model) installSubmit() tea.Cmd {
 			f.status = "Enter the activation code supplied by your operator."
 			return nil
 		}
-		ac, err := f.form.activationCode()
+		ac, err := f.form.activationCode(m.version)
 		if err != nil {
 			f.status = err.Error()
 			return nil

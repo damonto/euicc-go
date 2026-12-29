@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/lpa"
 )
 
 func TestChooseDeviceShowsActiveProfiles(t *testing.T) {
@@ -48,6 +49,8 @@ func TestRescanDiscardsOldDevicePreview(t *testing.T) {
 	reader := app.Device{Driver: "ccid", Device: "Reader A"}
 	modem := app.Device{Driver: "qmi", Device: "/dev/test"}
 	m := newModel(&testBackend{devices: []app.Device{reader, modem}})
+	defer m.cancel()
+	m.version = lpa.V3
 	_, old := m.Update(m.Init()())
 	if old == nil {
 		t.Fatal("no preview scheduled after discovery")
@@ -61,5 +64,13 @@ func TestRescanDiscardsOldDevicePreview(t *testing.T) {
 	drain(m, fresh)
 	if len(m.devicePreviews) != 2 {
 		t.Fatal("missing fresh previews")
+	}
+	for _, device := range m.devices {
+		if _, ok := m.devicePreviews[app.Target{Device: device, Version: lpa.V3}]; !ok {
+			t.Errorf("missing v3 preview for %s", device.DisplayName())
+		}
+	}
+	if strings.Contains(strings.Join(m.devicePane(52, 20), "\n"), "Reading active profiles") {
+		t.Error("completed previews still appear pending")
 	}
 }

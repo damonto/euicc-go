@@ -39,6 +39,25 @@ func (c *Client) EUICCInfo2() (*sgp22v3.EUICCInfo2, error) {
 	return &info, nil
 }
 
+// Some cards supply capabilities only in EUICCInfo2. The source of these
+// bits is independent of the client's configured authentication version.
+func (c *Client) cardCapabilities(info *sgp22v3.EUICCInfo1) (sgp22.CapabilityBits, error) {
+	if info.RSPCapabilities != nil {
+		return info.RSPCapabilities, nil
+	}
+	if info.LowestSVN.Major != 2 || info.HighestSVN != nil || info.SigningKeyIDsV3 != nil {
+		return nil, errors.New("inconsistent eUICC version and capabilities")
+	}
+	info2, err := c.EUICCInfo2()
+	if err != nil {
+		return nil, err
+	}
+	if info2.LowestSVN != info.LowestSVN || info2.RSPCapabilities.Has(sgp22v3.RSPCapabilitiesInInfo1) {
+		return nil, errors.New("inconsistent EUICCInfo1 and EUICCInfo2")
+	}
+	return info2.RSPCapabilities, nil
+}
+
 // AuthenticateClient authenticates the server to the eUICC, then sends the card response to the SM-DP+.
 //
 // See SGP.22 v3.1 §5.7.13, ES10b.AuthenticateServer.
@@ -60,44 +79,23 @@ func (c *Client) authenticate(address *url.URL, request *sgp22v3.AuthenticateSer
 	if request == nil {
 		return nil, errors.New("missing authentication request")
 	}
-	if err := checkIdentity(request, address.Host, ""); err != nil {
-		return nil, err
-	}
-	legacySession := request.LegacyCard || request.Signed1.First(bertlv.ContextSpecific.Constructed(5)) == nil
-	if legacySession && (request.ContextKind != 0 || request.Operation > 1 || len(request.ICCID) != 0 || request.DeleteNotificationForDC != nil || request.TargetEID != nil || request.TargetTAC != nil) {
-		return nil, errors.New("requested operation requires a v3 authentication session")
-	}
-	if request.CardCapabilities != nil {
-		if request.ContextKind != 0 && !request.CardCapabilities.Has(sgp22v3.RSPDeviceChange) {
-			return nil, errors.New("card does not support device change")
-		}
-		if request.ContextKind == 0 && request.Operation > 1 && !request.CardCapabilities.Has(sgp22v3.RSPCommonAuthenticationV3) {
-			return nil, errors.New("card does not support v3 operation context")
-		}
-		if request.Operation == 2 && !request.CardCapabilities.Has(sgp22.RSPRemoteProfileManagement) {
-			return nil, errors.New("card does not support RPM")
-		}
-	}
-	if legacySession || request.CardCapabilities != nil && !request.CardCapabilities.Has(sgp22v3.RSPCommonAuthenticationV3) {
-		ordinary := *request
-		ordinary.MatchingIDSource = nil
-		request = &ordinary
-	}
-	card, err := sgp22.InvokeAPDU(c.APDU, request)
+	serverCaps, err := c.checkIdentity(request, address.Host, "")
 	if err != nil {
 		return nil, err
 	}
-	session := rspSession{client: c, address: address, id: request.TransactionID, legacyCard: request.LegacyCard, cardCaps: request.CardCapabilities}
-	if caps := request.Signed1.First(bertlv.ContextSpecific.Primitive(6)); caps != nil {
-		if err := caps.UnmarshalValue(&session.serverCaps); err != nil {
-			return nil, err
-		}
+	session := rspSession{
+		client: c, address: address, id: request.TransactionID,
+		cardCaps: request.CardCapabilities, serverCaps: serverCaps,
+	}
+	card, err := session.authenticateServer(request)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := sgp22.InvokeHTTP(c.HTTP, address, card)
 	if err != nil {
 		return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, err)
 	}
-	if err := session.validateReply(request, resp, legacySession); err != nil {
+	if err := session.validateReply(request, resp); err != nil {
 		return nil, session.cancel(sgp22v3.CancelSessionReasonSessionAborted, err)
 	}
 	if resp.Kind == sgp22v3.AuthenticationEvents {
@@ -125,15 +123,47 @@ func (c *Client) authenticate(address *url.URL, request *sgp22v3.AuthenticateSer
 	return resp, nil
 }
 
+func (session rspSession) authenticateServer(request *sgp22v3.AuthenticateServerRequest) (sgp22.HTTPRequest[*sgp22v3.ES9AuthenticateClientResponse], error) {
+	needsCommonFields := request.Operation > 1 || len(request.ICCID) != 0
+	needsV3 := needsCommonFields || request.ContextKind != 0 || request.DeleteNotificationForDC != nil ||
+		request.TargetEID != nil || request.TargetTAC != nil
+	if session.client.version == V2 {
+		if needsV3 {
+			return nil, ErrV3Required
+		}
+		return session.client.authenticateServerV2(request)
+	}
+	if needsV3 && session.serverCaps == nil {
+		return nil, errors.New("requested operation requires a signed v3 server context")
+	}
+	caps := session.cardCaps
+	if caps != nil && request.ContextKind != 0 && !caps.Has(sgp22v3.RSPDeviceChange) {
+		return nil, errors.New("card does not support device change")
+	}
+	if caps != nil && request.Operation == 2 && !caps.Has(sgp22.RSPRemoteProfileManagement) {
+		return nil, errors.New("card does not support RPM")
+	}
+	if request.ContextKind == 0 && (session.serverCaps == nil || caps != nil && !caps.Has(sgp22v3.RSPCommonAuthenticationV3)) {
+		if needsCommonFields {
+			return nil, errors.New("card does not support v3 common authentication fields")
+		}
+		// A download can omit the optional matching ID source.
+		ordinary := *request
+		ordinary.MatchingIDSource = nil
+		request = &ordinary
+	}
+	return sgp22.InvokeAPDU(session.client.APDU, request)
+}
+
 // Validate the signed response choice against the operation and capabilities
 // before presenting metadata or sending another command to the card.
-func (session rspSession) validateReply(request *sgp22v3.AuthenticateServerRequest, resp *sgp22v3.ES9AuthenticateClientResponse, legacy bool) error {
+func (session rspSession) validateReply(request *sgp22v3.AuthenticateServerRequest, resp *sgp22v3.ES9AuthenticateClientResponse) error {
 	if err := validateAuthenticationReply(resp, session.id); err != nil {
 		return err
 	}
 	pendingRPM := resp.Signed2.First(bertlv.Universal.Primitive(5)) != nil
-	if legacy && (resp.Kind != sgp22v3.AuthenticationDownload || pendingRPM) {
-		return errors.New("unexpected v3 operation in a legacy download session")
+	if session.serverCaps == nil && (resp.Kind != sgp22v3.AuthenticationDownload || pendingRPM) {
+		return errors.New("unexpected v3 operation in a download-only session")
 	}
 	if (pendingRPM || resp.Kind == sgp22v3.AuthenticationRPM) && session.cardCaps != nil && !session.cardCaps.Has(sgp22.RSPRemoteProfileManagement) {
 		return errors.New("card does not support RPM")

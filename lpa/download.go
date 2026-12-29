@@ -114,6 +114,9 @@ func (c Client) downloadProfile(ctx context.Context, ac *ActivationCode, opts *D
 	if _, err := ac.MarshalText(); err != nil {
 		return nil, err
 	}
+	if ac.DeleteNotificationForDC != nil && c.version != V3 {
+		return nil, ErrV3Required
+	}
 	address := *ac.SMDP
 	oid, matchingID, codeRequired := ac.OID, ac.MatchingID, ac.ConfirmationCodeRequired
 	if err := opts.progress(ctx, DownloadStageAuthenticateClient); err != nil {
@@ -164,7 +167,6 @@ var (
 )
 
 type rspSession struct {
-	legacyCard           bool
 	cardCaps, serverCaps sgp22.CapabilityBits
 	client               *Client
 	address              *url.URL
@@ -172,7 +174,7 @@ type rspSession struct {
 }
 
 func (c *Client) session(address *url.URL, r *sgp22v3.ES9AuthenticateClientResponse) rspSession {
-	return rspSession{client: c, address: address, id: r.TransactionID, legacyCard: r.LegacyCard, cardCaps: r.CardCapabilities, serverCaps: r.ServerCapabilities}
+	return rspSession{client: c, address: address, id: r.TransactionID, cardCaps: r.CardCapabilities, serverCaps: r.ServerCapabilities}
 }
 
 func (c *Client) completeDownload(ctx context.Context, address *url.URL, opts *DownloadOptions, resp *sgp22v3.ES9AuthenticateClientResponse, codeRequired bool) (*sgp22v3.LoadBoundProfilePackageResponse, error) {
@@ -296,7 +298,7 @@ func (c *Client) install(bpp *bertlv.TLV) (*sgp22v3.LoadBoundProfilePackageRespo
 }
 
 func (session rspSession) cancel(reason sgp22.CancelSessionReason, cause error) error {
-	if session.legacyCard && reason != sgp22v3.CancelSessionReasonSessionAborted && reason > sgp22.CancelSessionReasonLoadBppExecutionError {
+	if session.serverCaps == nil && reason != sgp22v3.CancelSessionReasonSessionAborted && reason > sgp22.CancelSessionReasonLoadBppExecutionError {
 		reason = sgp22.CancelSessionReasonUndefined
 	}
 	signed, err := sgp22.InvokeAPDU(session.client.APDU, &sgp22.CancelSessionRequest{TransactionID: session.id, Reason: reason})

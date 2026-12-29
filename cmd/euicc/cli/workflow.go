@@ -67,7 +67,7 @@ func (p *prompts) confirm(ctx context.Context, label string) error {
 	}
 }
 
-func (c command) deleteProfile(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) error {
+func (c Command) deleteProfile(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	if err := p.confirm(ctx, "Permanently delete profile "+c.iccid+"?"); err != nil {
 		return err
@@ -85,7 +85,7 @@ func (c command) deleteProfile(ctx context.Context, card app.Session, in io.Read
 	return card.Delete(c.iccid)
 }
 
-func (c command) listNotifications(card app.Session, out io.Writer) error {
+func (c Command) listNotifications(card app.Session, out io.Writer) error {
 	items, err := card.Notifications()
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func (c command) listNotifications(card app.Session, out io.Writer) error {
 	return tw.Flush()
 }
 
-func (c command) installOptions(p *prompts) *lpa.DownloadOptions {
+func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
 	return &lpa.DownloadOptions{
 		Device:     c.info,
 		OnProgress: func(stage lpa.DownloadStage) { fmt.Fprintln(p.out, stage) },
@@ -137,7 +137,7 @@ func (c command) installOptions(p *prompts) *lpa.DownloadOptions {
 	}
 }
 
-func (c command) download(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+func (c Command) download(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	opts := c.installOptions(p)
 	opts.GetConfirmationCode = func(context.Context) (string, error) {
@@ -150,7 +150,7 @@ func (c command) download(ctx context.Context, card app.Session, in io.Reader, o
 	return reportInstall(out, diag, result, err)
 }
 
-func (c command) processEvent(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+func (c Command) processEvent(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	opts := c.installOptions(p)
 	opts.GetConfirmationCode = func(ctx context.Context) (string, error) {
@@ -163,7 +163,7 @@ func (c command) processEvent(ctx context.Context, card app.Session, in io.Reade
 	return reportInstall(out, diag, result, err)
 }
 
-func (c command) runRPM(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+func (c Command) runRPM(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	opts := lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM}
 	var results []lpa.RPMResult
@@ -194,7 +194,7 @@ func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) err
 	return nil
 }
 
-func (c command) transfer(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+func (c Command) transfer(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	opts := lpa.TransferOptions{Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC, Confirm: func(ctx context.Context, profile *sgp22v3.ProfileInfo, message *sgp22v3.LocalisedTextMessage) error {
 		if p.terminal == nil {

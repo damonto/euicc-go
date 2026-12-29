@@ -8,6 +8,10 @@ PC/SC readers and QMI modem control ports on Linux.
 From this directory, run `go install .`. Once a version containing the application
 has been published, install it with `go install github.com/damonto/euicc-go/cmd/euicc@latest`.
 Start `euicc` without arguments for the TUI, or pass a subcommand to use the CLI.
+RSP authentication defaults to v2. To use v3, start the TUI with
+`euicc --rsp-version v3` or pass `--rsp-version v3` before a CLI subcommand.
+The version stays fixed when reconnecting or switching cards. Signed SM-DS
+discovery, RPM, profile transfer and recovery require v3.
 
 ```sh
 euicc device list
@@ -68,9 +72,9 @@ the subcommand when multiple devices are present.
 euicc --identity "$TAC" profile download --default
 euicc --identity "$TAC" profile download --smdp "$HOST" --activation-code "$MATCHING_ID"
 euicc --identity "$TAC" profile download --activation-code "$LPA_CODE" --confirmation-code "$CONFIRMATION_CODE"
-euicc --identity "$TAC" discovery list --json
-euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID" "$SOURCE_OID" "$EVENT_TYPE"
-euicc --identity "$TAC" profile recover "$DELETED_ICCID"
+euicc --rsp-version v3 --identity "$TAC" discovery list --json
+euicc --rsp-version v3 --identity "$TAC" discovery process "$HOST" "$EVENT_ID" "$SOURCE_OID" "$EVENT_TYPE"
+euicc --rsp-version v3 --identity "$TAC" profile recover "$DELETED_ICCID"
 euicc notification list --json
 euicc notification send
 ```
@@ -97,7 +101,9 @@ An installed profile may still have a pending delivery notification. Use
 `notification send` on the same card to retry the queue. The TUI offers the same
 action on the installation result page.
 
-Use `card set-default [--ci-key-id HEX] HOST` or `card clear-default` to update the configured address. The optional CI key identifier has 40 hexadecimal digits. The `card reset` command accepts explicit selections for operational profiles, field-loaded test profiles and the default address. Enter the selected card’s EID to confirm a reset. When the device is in Device Test Mode, pass the global option `--test-mode` before the subcommand to report this state in RSP authentication. Resetting field-loaded test profiles requires `euicc --test-mode card reset --test-profiles`.
+Use `card set-default [--ci-key-id HEX] HOST` or `card clear-default` to update the configured address. The optional CI key identifier has 40 hexadecimal digits. The `card reset` command accepts explicit selections for operational profiles, field-loaded test profiles and the default address. Enter the selected card’s EID to confirm a reset. Resetting field-loaded test profiles requires `euicc --test-mode card reset --test-profiles`.
+
+For a device in Device Test Mode, pass `--rsp-version v3 --test-mode` before the subcommand. The LPA reports this state during v3 authentication when the card supports extended device information. v2 requests omit this field.
 
 For Vesta interoperability tests, pass the test CI explicitly. This certificate is the TLS trust anchor for this invocation, including notification delivery. The card uses the credentials in Vesta's identity directory for RSP authentication. TLS hostname and revocation checks still apply. The device test-mode indication is configured separately with `--test-mode`.
 
@@ -116,13 +122,13 @@ reported port appears in the list and profile details.
 
 ```sh
 euicc --driver ccid --device "$READER" --mep a1 --port 1 profile enable "$ICCID"
-euicc --identity "$TAC" rpm run --default
-euicc --identity "$TAC" rpm run --activation-code "$LPA_CODE"
-euicc --identity "$SOURCE_TAC" profile transfer --target-eid "$DEST_EID" --target-tac "$DEST_TAC" "$ICCID"
-euicc --identity "$DEST_TAC" profile download --activation-code "$TRANSFER_CODE"
+euicc --rsp-version v3 --identity "$TAC" rpm run --default
+euicc --rsp-version v3 --identity "$TAC" rpm run --activation-code "$LPA_CODE"
+euicc --rsp-version v3 --identity "$SOURCE_TAC" profile transfer --target-eid "$DEST_EID" --target-tac "$DEST_TAC" "$ICCID"
+euicc --rsp-version v3 --identity "$DEST_TAC" profile download --activation-code "$TRANSFER_CODE"
 ```
 
-Use `euicc --identity "$TAC" profile update "$ICCID"` to poll the address stored by the profile. In the TUI, press `u` on the profile detail page. The terminal follows signed RPM discovery events in order. Each contacted server receives the selected ICCID under the profile’s CI restriction.
+Use `euicc --rsp-version v3 --identity "$TAC" profile update "$ICCID"` to poll the address stored by the profile. In the TUI, press `u` on the profile detail page. The terminal follows signed RPM discovery events in order. Each contacted server receives the selected ICCID under the profile’s CI restriction.
 
 RPM displays the command list before sending the package to the card. Use
 `u` from the TUI profile list for an RPM activation code. Processing a signed

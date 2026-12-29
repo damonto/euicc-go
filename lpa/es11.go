@@ -13,7 +13,7 @@ import (
 
 // Discovery queries one SM-DS. Use an empty event ID for the root SM-DS.
 func (c Client) Discovery(ctx context.Context, address *url.URL, device DeviceInfo, eventID string) ([]*sgp22v3.EventEntry, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	c.HTTP = c.HTTP.WithContext(ctx)
@@ -77,6 +77,9 @@ func (c Client) ProcessManagementEvent(ctx context.Context, event sgp22v3.EventE
 }
 
 func (c Client) processManagementEvent(ctx context.Context, event sgp22v3.EventEntry, opts *DownloadOptions, rpm *RPMOptions) (*ManagementEventResult, error) {
+	if err := c.requireV3(ctx); err != nil {
+		return nil, err
+	}
 	if opts == nil || event.EventID == "" {
 		return nil, errors.New("event ID and download options required")
 	}

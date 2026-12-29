@@ -25,7 +25,7 @@ func (m *model) deviceList(width, height int) []string {
 		if d.Device != d.DisplayName() {
 			lines = append(lines, "  "+m.paint("muted", clean(d.Device)))
 		}
-		target := app.Target{Device: d}
+		target := m.previewTarget(d, 0)
 		lines = append(lines, m.activeProfileLines(target, width)...)
 	}
 	room := max(1, height-1)
@@ -49,7 +49,7 @@ func (m *model) slotPane(width int) []string {
 	}
 	rows = append(rows, m.paint("muted", "Slot  ·  "+strings.Join(choices, ", ")), m.inputLine(m.input, width))
 	if slot, ok := m.inputSlot(); ok {
-		rows = append(rows, m.activeProfileLines(app.Target{Device: d, Slot: slot}, width)...)
+		rows = append(rows, m.activeProfileLines(m.previewTarget(d, slot), width)...)
 	}
 	return rows
 }

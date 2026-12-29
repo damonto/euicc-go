@@ -1,6 +1,7 @@
 package lpa
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -8,10 +9,20 @@ import (
 	"time"
 
 	"github.com/damonto/euicc-go/driver"
-	"github.com/damonto/euicc-go/sgp22"
-
 	"github.com/damonto/euicc-go/http"
+	"github.com/damonto/euicc-go/sgp22"
 )
+
+// Version selects the SGP.22 edition used by the LPA for RSP authentication.
+type Version uint8
+
+const (
+	V2 Version = iota // SGP.22 v2.5 (default)
+	V3                // SGP.22 v3.1
+)
+
+// ErrV3Required indicates that an operation requires a client configured with V3.
+var ErrV3Required = errors.New("this operation requires RSP v3")
 
 // GSMAISDRApplicationAID is the AID of the GSMA SGP.02 ISD-R application.
 // See https://www.gsma.com/solutions-and-impact/technologies/esim/wp-content/uploads/2020/07/SGP.02-v4.2.pdf#page=26 (Section 2.2.3 Identification of Security Domains: AID and TAR)
@@ -22,12 +33,24 @@ type Client struct {
 	HTTP *http.Client
 	APDU sgp22.Transmitter
 
+	version     Version
 	transmitter driver.Transmitter
 }
 
+func (c *Client) requireV3(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.version != V3 {
+		return ErrV3Required
+	}
+	return nil
+}
+
 // Options is the configuration for the LPA client.
-// It includes the channel for APDU communication, logger, AID, maximum APDU size (MSS), and timeout.
 type Options struct {
+	// Version defaults to V2 and remains fixed for the lifetime of the client.
+	Version Version
 	// RootCAs overrides the public and production CI pools, for example with rootci.TestRootCAs().
 	RootCAs *x509.CertPool
 	// Channel is the channel for APDU communication. It is required for APDU communication.
@@ -50,6 +73,9 @@ func (opts *Options) validateMSS() error {
 }
 
 func (opts *Options) validate() error {
+	if opts.Version != V2 && opts.Version != V3 {
+		return fmt.Errorf("unsupported RSP version: %d", opts.Version)
+	}
 	if err := opts.validateMSS(); err != nil {
 		return err
 	}
@@ -90,6 +116,7 @@ func New(opts *Options) (*Client, error) {
 	if err := opts.Normalize(); err != nil {
 		return nil, err
 	}
+	c.version = opts.Version
 	httpClient, err := driver.NewHTTPClient(opts.Logger, opts.Timeout, opts.RootCAs)
 	if err != nil {
 		return nil, err

@@ -15,8 +15,25 @@ func TestDownloadPastePreservesOperatorRequirements(t *testing.T) {
 	f := installFlow{}
 	const qr = "LPA:1$download.example$ORDER-1$1.2.3$1$A14D8-971"
 	f.form.paste(qr, &f.status)
-	if !f.form.submit(&f) || f.activation != qr || f.host != "download.example" {
+	if !f.form.submit(&f, lpa.V2) || f.activation != qr || f.host != "download.example" {
 		t.Fatalf("lost activation parameters: %+v", f)
+	}
+}
+
+func TestTransferCodeRequiresV3BeforeIdentityPrompt(t *testing.T) {
+	code := "LPA:1$dp.example$ORDER$$$$BF6346BF2F005F3740" + strings.Repeat("00", 64)
+	m := newModel(nil)
+	defer m.cancel()
+	m.startInstall(false)
+	m.installUpdate(tea.PasteMsg{Content: code})
+	f := m.install
+	if cmd := m.installSubmit(); cmd != nil || f.page != activationPage || !strings.Contains(f.status, "--rsp-version v3") {
+		t.Fatalf("v2 transfer code reached page %d with status %q", f.page, f.status)
+	}
+	m.version = lpa.V3
+	m.installSubmit()
+	if f.page != identityPage || f.activation != code {
+		t.Fatal("v3 transfer code did not reach the identity page intact")
 	}
 }
 
@@ -25,14 +42,14 @@ func TestReplaceDownloadOrder(t *testing.T) {
 	f.form.paste("LPA:1$first.example$FIRST$1.2.3$1", &f.status)
 	f.form.confirmation = "first-order-code"
 	f.form.paste("LPA:invalid", &f.status)
-	if f.form.submit(&f) || f.form.confirmation != "" {
+	if f.form.submit(&f, lpa.V2) || f.form.confirmation != "" {
 		t.Fatal("invalid replacement left the previous order ready to submit")
 	}
 
 	f.form.setCurrent("second.example")
 	f.form.focus = matchingField
 	f.form.setCurrent("SECOND")
-	if !f.form.submit(&f) || f.activation != "LPA:1$second.example$SECOND" {
+	if !f.form.submit(&f, lpa.V2) || f.activation != "LPA:1$second.example$SECOND" {
 		t.Fatalf("new order inherited the previous server's metadata: %q", f.activation)
 	}
 }
@@ -42,7 +59,7 @@ func TestReplacingPayloadClearsPreviousConfirmation(t *testing.T) {
 	f.form.paste("LPA:1$first.example$FIRST", &f.status)
 	f.form.confirmation = "first-order-code"
 	f.form.paste("LPA:1$second.example$SECOND", &f.status)
-	if !f.form.submit(&f) || f.form.confirmation != "" {
+	if !f.form.submit(&f, lpa.V2) || f.form.confirmation != "" {
 		t.Fatal("new order retained the previous confirmation code")
 	}
 }

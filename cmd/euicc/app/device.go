@@ -36,6 +36,7 @@ type Target struct {
 	Slot    int
 	MEP     iso7816.MEPMode
 	Port    *uint8
+	Version lpa.Version
 	RootCAs *x509.CertPool
 }
 
@@ -152,10 +153,15 @@ func Resolve(devices []Device, discoveryErr error, driver, device string, slot i
 
 // Target validates the slot and applies the driver's default when slot is zero.
 func (d Device) Target(slot int) (Target, error) {
-	if d.Device == "" {
+	return Target{Device: d}.WithSlot(slot)
+}
+
+// WithSlot keeps the connection settings when selecting a physical slot.
+func (t Target) WithSlot(slot int) (Target, error) {
+	if t.Device.Device == "" {
 		return Target{}, errors.New("device name or path is required")
 	}
-	switch d.Driver {
+	switch t.Driver {
 	case "ccid":
 		if slot != 0 {
 			return Target{}, errors.New("--slot applies to QMI devices only")
@@ -168,17 +174,17 @@ func (d Device) Target(slot int) (Target, error) {
 			return Target{}, errors.New("QMI slot must be between 1 and 5")
 		}
 	default:
-		return Target{}, fmt.Errorf("unknown driver %q", d.Driver)
+		return Target{}, fmt.Errorf("unknown driver %q", t.Driver)
 	}
-	return Target{Device: d, Slot: slot}, nil
+	t.Slot = slot
+	return t, nil
 }
 
 func (Hardware) Open(target Target) (Session, error) {
-	verified, err := target.Device.Target(target.Slot)
+	target, err := target.WithSlot(target.Slot)
 	if err != nil {
 		return nil, err
 	}
-	target.Slot = verified.Slot
 	var ch driver.SmartCardChannel
 	if target.Driver == "ccid" {
 		options := []iso7816.Option{iso7816.WithMEP(iso7816.SEP, 0, 0)}
@@ -196,7 +202,7 @@ func (Hardware) Open(target Target) (Session, error) {
 			return nil, err
 		}
 	}
-	client, err := lpa.New(&lpa.Options{Channel: ch, RootCAs: target.RootCAs})
+	client, err := lpa.New(&lpa.Options{Channel: ch, Version: target.Version, RootCAs: target.RootCAs})
 	if err != nil {
 		return nil, fmt.Errorf("open %s device %q: %w", target.Driver, target.Device.Device, err)
 	}

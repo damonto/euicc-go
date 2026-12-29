@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/lpa"
 )
 
 type testCard struct {
@@ -102,6 +103,48 @@ func setup(t *testing.T) (*model, *testCard) {
 		t.Fatalf("initial card view: %s", m.View().Content)
 	}
 	return m, card
+}
+
+func TestRSPVersionSurvivesReconnectAndDeviceChange(t *testing.T) {
+	b := &testBackend{card: &testCard{}}
+	m := newModel(b)
+	defer m.cancel()
+	m.version = lpa.V3
+	for _, reader := range []string{"first", "first", "second"} {
+		b.target = app.Target{}
+		if m.target.Device.Device == reader {
+			drain(m, typeText(m, "r"))
+		} else {
+			drain(m, m.choose(app.Device{Driver: "ccid", Device: reader}))
+		}
+		if b.target.Version != lpa.V3 || b.target.Device.Device != reader {
+			t.Fatalf("opening %s with RSP v3 got %+v", reader, b.target)
+		}
+	}
+}
+
+func TestV3ActionsRequireOptIn(t *testing.T) {
+	m, _ := setup(t)
+	defer m.cancel()
+	m.detail = app.Profile{TransferSupported: true, RPMPollingAddress: "dp.example"}
+	for _, tc := range []struct {
+		screen screen
+		keys   string
+	}{{profilesScreen, "stuv"}, {detailScreen, "tu"}} {
+		m.screen = tc.screen
+		for _, key := range tc.keys {
+			m.version, m.notice = lpa.V2, ""
+			if cmd := press(m, key); cmd != nil || m.install != nil || !strings.Contains(m.notice, "--rsp-version v3") {
+				t.Fatalf("v2 key %c: notice %q, flow %v", key, m.notice, m.install)
+			}
+			m.version = lpa.V3
+			press(m, key)
+			if m.install == nil {
+				t.Fatalf("v3 key %c did not start a workflow", key)
+			}
+			m.install = nil
+		}
+	}
 }
 
 func TestSwitchConfirmationAndReadbackFailure(t *testing.T) {

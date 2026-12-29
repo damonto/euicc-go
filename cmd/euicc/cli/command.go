@@ -16,7 +16,7 @@ import (
 )
 
 const help = `Usage:
-  euicc                                         Open the terminal UI
+  euicc [--rsp-version v2|v3]                   Open the terminal UI
   euicc device list [--json]
   euicc [options] card info [--json]
   euicc [options] card set-default [--ci-key-id HEX] HOST
@@ -46,17 +46,21 @@ Options:
   --mep MODE           PC/SC MEP mode (a1, a2 or b)
   --port NUMBER        Profile port for MEP-A1 or MEP-B
   --slot NUMBER        QMI physical slot (default 1)
+  --rsp-version VER    RSP authentication version (v2 by default, or v3)
+                       Use v3 for signed discovery, RPM, transfer and recovery
   --form-factor TYPE   removable or fixed (MEP uses fixed)
   --identity TAC|IMEI  Device identity for authenticated RSP operations
   --test-ci FILE       Use the specified SGP.26 test CI certificate (DER or PEM) for RSP TLS
-  --test-mode          Indicate that the device is operating in Device Test Mode
+  --test-mode          Indicate Device Test Mode for v3 authentication or test profile reset
   --yes                Confirm an ordinary install, enable or disable request
   --json               Write query results as JSON
   -h, --help           Show this help
 `
 
-type command struct {
+// Command describes a validated invocation of the terminal or one subcommand.
+type Command struct {
 	name                             string
+	version                          lpa.Version
 	driver, device, testCI           string
 	slot, port                       int
 	mep                              string
@@ -74,8 +78,16 @@ type command struct {
 	activationCode, confirmationCode string
 }
 
-func parse(args []string) (command, error) {
-	var c command
+var errUseV3 = fmt.Errorf("%w, pass --rsp-version v3 before the command", lpa.ErrV3Required)
+
+// InteractiveVersion reports whether to open the TUI and which version to use.
+func (c Command) InteractiveVersion() (lpa.Version, bool) {
+	return c.version, c.name == ""
+}
+
+// Parse accepts either a CLI subcommand or just the optional TUI version.
+func Parse(args []string) (Command, error) {
+	var c Command
 	flags := flag.NewFlagSet("euicc", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&c.driver, "driver", "", "driver")
@@ -84,6 +96,17 @@ func parse(args []string) (command, error) {
 	flags.StringVar(&c.mep, "mep", "", "eSIM MEP mode")
 	flags.IntVar(&c.slot, "slot", 0, "slot")
 	flags.BoolVar(&c.json, "json", false, "json")
+	flags.Func("rsp-version", "RSP authentication version", func(value string) error {
+		switch value {
+		case "v2":
+			c.version = lpa.V2
+		case "v3":
+			c.version = lpa.V3
+		default:
+			return errors.New("expected v2 or v3")
+		}
+		return nil
+	})
 	formFactor := flags.String("form-factor", "", "eUICC form factor")
 	identity := flags.String("identity", "", "device TAC or IMEI")
 	flags.StringVar(&c.testCI, "test-ci", "", "SGP.26 test CI certificate file")
@@ -92,20 +115,31 @@ func parse(args []string) (command, error) {
 	if err := flags.Parse(args); err != nil {
 		return c, err
 	}
+	interactive := len(args) == 0
 	var optionErr error
 	flags.Visit(func(f *flag.Flag) {
-		if (f.Name == "driver" || f.Name == "device" || f.Name == "test-ci") && f.Value.String() == "" {
-			optionErr = fmt.Errorf("--%s requires a value", f.Name)
-		}
-		if f.Name == "port" && (c.port < 0 || c.port > 31) {
-			optionErr = errors.New("--port must be 0 to 31")
-		}
-		if f.Name == "slot" && c.slot <= 0 {
-			optionErr = errors.New("--slot must be positive")
+		switch f.Name {
+		case "rsp-version":
+			interactive = flags.NArg() == 0 && flags.NFlag() == 1
+		case "driver", "device", "test-ci":
+			if f.Value.String() == "" {
+				optionErr = fmt.Errorf("--%s requires a value", f.Name)
+			}
+		case "port":
+			if c.port < 0 || c.port > 31 {
+				optionErr = errors.New("--port must be 0 to 31")
+			}
+		case "slot":
+			if c.slot <= 0 {
+				optionErr = errors.New("--slot must be positive")
+			}
 		}
 	})
 	if optionErr != nil {
 		return c, optionErr
+	}
+	if interactive {
+		return c, nil
 	}
 	args = flags.Args()
 	if len(args) < 2 {
@@ -215,9 +249,17 @@ func parse(args []string) (command, error) {
 		return c, errors.New("device list does not take device selection options")
 	}
 	switch c.name {
-	case "discovery list", "discovery process", "rpm run", "profile update", "profile transfer", "profile download", "profile recover":
+	case "discovery list", "discovery process", "rpm run", "profile update", "profile transfer", "profile recover":
+		if c.version != lpa.V3 {
+			return c, errUseV3
+		}
+		fallthrough
+	case "profile download":
 		var err error
 		c.info, err = app.ParseDeviceInfo(*identity)
+		if err != nil {
+			return c, fmt.Errorf("--identity: %w", err)
+		}
 		c.info.TestMode = *testMode
 		switch *formFactor {
 		case "", "removable":
@@ -228,9 +270,6 @@ func parse(args []string) (command, error) {
 		}
 		if c.mep != "" && *formFactor == "removable" {
 			return c, errors.New("MEP requires a non-removable eUICC")
-		}
-		if err != nil {
-			return c, fmt.Errorf("--identity: %w", err)
 		}
 	default:
 		if c.testCI != "" && c.name != "notification send" {
@@ -281,7 +320,7 @@ func parse(args []string) (command, error) {
 	return c, nil
 }
 
-func (c *command) parseDownload(args []string) error {
+func (c *Command) parseDownload(args []string) error {
 	flags := flag.NewFlagSet(c.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	useDefault := flags.Bool("default", false, "use the default SM-DP+ configured on the card")
@@ -309,6 +348,9 @@ func (c *command) parseDownload(args []string) error {
 		}
 		if err := ac.UnmarshalText([]byte(*code)); err != nil {
 			return errors.New("invalid full activation code")
+		}
+		if ac.DeleteNotificationForDC != nil && c.version != lpa.V3 {
+			return errUseV3
 		}
 		c.activationCode = *code
 		return nil

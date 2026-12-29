@@ -46,7 +46,6 @@ func (r *ES9InitiateAuthenticationResponse) UnmarshalJSON(data []byte) error {
 	}); err != nil {
 		return err
 	}
-	v.LegacyCard = r.LegacyCard
 	*r = ES9InitiateAuthenticationResponse(v)
 	return nil
 }
@@ -64,7 +63,6 @@ func (r *ES9AuthenticateClientResponse) UnmarshalJSON(data []byte) error {
 	}); err != nil {
 		return err
 	}
-	v.LegacyCard = r.LegacyCard
 	*r = ES9AuthenticateClientResponse(v)
 	return nil
 }

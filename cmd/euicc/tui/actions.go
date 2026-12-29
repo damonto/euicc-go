@@ -1,6 +1,13 @@
 package tui
 
-import tea "charm.land/bubbletea/v2"
+import (
+	"fmt"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/damonto/euicc-go/lpa"
+)
+
+var errUseV3 = fmt.Errorf("restart with euicc --rsp-version v3 (%w)", lpa.ErrV3Required)
 
 type action struct {
 	key, label string
@@ -36,13 +43,13 @@ func (m *model) actions() []action {
 				}},
 				action{"a", "Download using activation code", func() tea.Cmd { return m.startInstall(false) }},
 				action{"g", "Download using the configured SM-DP+", func() tea.Cmd { m.install = &installFlow{page: identityPage}; return nil }},
-				action{"t", "Transfer or resume by ICCID", func() tea.Cmd { m.install = &installFlow{page: transferByICCIDPage}; return nil }},
-				action{"v", "Recover a profile after device change", func() tea.Cmd {
+				m.v3Action("t", "Transfer or resume by ICCID", func() tea.Cmd { m.install = &installFlow{page: transferByICCIDPage}; return nil }),
+				m.v3Action("v", "Recover a profile after device change", func() tea.Cmd {
 					m.install = &installFlow{page: recoveryPage}
 					return nil
-				}},
-				action{"u", "Run remote profile management…", func() tea.Cmd { m.startInstall(false); m.install.rpm = true; return nil }},
-				action{"s", "Discover profiles via SM-DS", func() tea.Cmd { return m.startInstall(true) }},
+				}),
+				m.v3Action("u", "Run remote profile management…", func() tea.Cmd { m.startInstall(false); m.install.rpm = true; return nil }),
+				m.v3Action("s", "Discover profiles via SM-DS", func() tea.Cmd { return m.startInstall(true) }),
 				action{"n", "Pending notifications", m.showNotifications},
 				action{"i", "Card information", m.showCardInfo},
 			)
@@ -63,16 +70,16 @@ func (m *model) actions() []action {
 			return nil
 		}})
 		if m.detail.RPMPollingAddress != "" {
-			options = append(options, action{"u", "Check profile for remote updates…", func() tea.Cmd {
+			options = append(options, m.v3Action("u", "Check profile for remote updates…", func() tea.Cmd {
 				m.install = &installFlow{page: identityPage, rpm: true, pollICCID: m.detail.ICCID, host: m.detail.RPMPollingAddress}
 				return nil
-			}})
+			}))
 		}
 		if m.detail.TransferSupported {
-			options = append(options, action{"t", "Transfer profile to a new device…", func() tea.Cmd {
+			options = append(options, m.v3Action("t", "Transfer profile to a new device…", func() tea.Cmd {
 				m.install = &installFlow{page: destinationEIDPage, transferICCID: m.detail.ICCID}
 				return nil
-			}})
+			}))
 		}
 		switch m.detail.State {
 		case "enabled":
@@ -82,6 +89,16 @@ func (m *model) actions() []action {
 		}
 	}
 	return options
+}
+
+func (m *model) v3Action(key, label string, run func() tea.Cmd) action {
+	if m.version != lpa.V3 {
+		run = func() tea.Cmd {
+			m.notice = errUseV3.Error()
+			return nil
+		}
+	}
+	return action{key, label, run}
 }
 
 func (m *model) confirmAction(key, label, operation string) action {

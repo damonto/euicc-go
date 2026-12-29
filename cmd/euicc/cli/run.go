@@ -20,8 +20,8 @@ import (
 	"github.com/damonto/euicc-go/lpa"
 )
 
-func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, backend app.Backend) int {
-	cmd, err := parse(args)
+// Usage prints help or a parse error and returns the corresponding exit code.
+func Usage(err error, stdout, stderr io.Writer) int {
 	if errors.Is(err, flag.ErrHelp) {
 		if _, err := io.WriteString(stdout, help); err != nil {
 			fmt.Fprintf(stderr, "euicc: %v\n", err)
@@ -29,13 +29,27 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return 0
 	}
+	fmt.Fprintf(stderr, "euicc: %v\nSee euicc --help for usage.\n", err)
+	return 2
+}
+
+// Run parses and runs a non-interactive CLI command.
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, backend app.Backend) int {
+	cmd, err := Parse(args)
 	if err != nil {
-		fmt.Fprintf(stderr, "euicc: %v\nSee euicc --help for usage.\n", err)
-		return 2
+		return Usage(err, stdout, stderr)
+	}
+	return cmd.Run(ctx, stdin, stdout, stderr, backend)
+}
+
+// Run executes a parsed CLI command without entering the terminal UI.
+func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, backend app.Backend) int {
+	if cmd.name == "" {
+		return Usage(errors.New("a command is required"), stdout, stderr)
 	}
 
 	var devices []app.Device
-	var discoveryErr error
+	var discoveryErr, err error
 	if cmd.name == "device list" || cmd.driver == "" || cmd.device == "" {
 		devices, discoveryErr = backend.Discover(ctx)
 	}
@@ -44,7 +58,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if cmd.name == "device list" {
-		err = errors.Join(printDevices(ctx, backend, stdout, cmd.json, devices), discoveryErr)
+		err = errors.Join(cmd.printDevices(ctx, backend, stdout, devices), discoveryErr)
 	} else {
 		target, errResolve := app.Resolve(devices, discoveryErr, cmd.driver, cmd.device, cmd.slot)
 		if errResolve == nil {
@@ -57,6 +71,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			return 2
 		}
+		target.Version = cmd.version
 		if cmd.testCI != "" {
 			target.RootCAs, err = loadTestCI(cmd.testCI)
 			if err != nil {
@@ -116,13 +131,13 @@ type deviceEntry struct {
 	PreviewError   string              `json:"preview_error,omitempty"`
 }
 
-func printDevices(ctx context.Context, backend app.Backend, out io.Writer, asJSON bool, devices []app.Device) error {
+func (cmd Command) printDevices(ctx context.Context, backend app.Backend, out io.Writer, devices []app.Device) error {
 	entries := make([]deviceEntry, 0, len(devices))
 	for _, d := range devices {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		active, err := backend.PreviewProfiles(ctx, app.Target{Device: d})
+		active, err := backend.PreviewProfiles(ctx, app.Target{Device: d, Version: cmd.version})
 		entry := deviceEntry{Device: d, ActiveProfiles: active}
 		if err != nil {
 			entry.PreviewError = err.Error()
@@ -134,7 +149,7 @@ func printDevices(ctx context.Context, backend app.Backend, out io.Writer, asJSO
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if asJSON {
+	if cmd.json {
 		return json.NewEncoder(out).Encode(entries)
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
@@ -159,7 +174,7 @@ func printDevices(ctx context.Context, backend app.Backend, out io.Writer, asJSO
 	return tw.Flush()
 }
 
-func (c command) execute(ctx context.Context, card app.Session, stdin io.Reader, out, diag io.Writer) error {
+func (c Command) execute(ctx context.Context, card app.Session, stdin io.Reader, out, diag io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

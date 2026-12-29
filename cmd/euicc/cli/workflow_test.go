@@ -41,7 +41,7 @@ func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22v3.EventEntry, o
 }
 
 func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
-	c, err := parse([]string{"--identity", "12345678", "profile", "download",
+	c, err := Parse([]string{"--identity", "12345678", "profile", "download",
 		"--smdp", "dp.example", "--activation-code", "SECRET-ID", "--confirmation-code", "secret-operator-code"})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestDownloadConsent(t *testing.T) {
 			if tc.yes {
 				args = append([]string{"--yes"}, args...)
 			}
-			c, err := parse(args)
+			c, err := Parse(args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestDownloadConsent(t *testing.T) {
 }
 
 func TestDownloadMissingRequiredConfirmationCode(t *testing.T) {
-	c, err := parse([]string{"--identity", "12345678", "profile", "download", "--activation-code", "LPA:1$dp.example$ID"})
+	c, err := Parse([]string{"--identity", "12345678", "profile", "download", "--activation-code", "LPA:1$dp.example$ID"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestDownloadMissingRequiredConfirmationCode(t *testing.T) {
 
 func TestDeleteChecksConsent(t *testing.T) {
 	const id = "0123456789012345678"
-	c, err := parse([]string{"profile", "delete", id})
+	c, err := Parse([]string{"profile", "delete", id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestDeleteChecksConsent(t *testing.T) {
 }
 
 func TestFollowNestedDiscoveryEvent(t *testing.T) {
-	c, err := parse([]string{"--identity", "12345678", "discovery", "process", "root.example.com", "first", "1.2.3", "2"})
+	c, err := Parse([]string{"--rsp-version", "v3", "--identity", "12345678", "discovery", "process", "root.example.com", "first", "1.2.3", "2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +150,8 @@ func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferO
 }
 
 func TestTransferReportsPerProfileOutcome(t *testing.T) {
-	args := []string{"--identity", "11112222", "profile", "transfer", "--target-tac", "12345678", "0123456789012345678", "0123456789012345679"}
-	cmd, err := parse(args)
+	args := []string{"--rsp-version", "v3", "--identity", "11112222", "profile", "transfer", "--target-tac", "12345678", "0123456789012345678", "0123456789012345679"}
+	cmd, err := Parse(args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,11 +178,11 @@ func (c *resetCard) MemoryReset(req sgp22.EuiccMemoryResetRequest) error {
 }
 
 func TestResetRequiresSelectedOperationsAndCardEID(t *testing.T) {
-	if _, err := parse([]string{"card", "reset"}); err == nil {
+	if _, err := Parse([]string{"card", "reset"}); err == nil {
 		t.Fatal("reset accepted without a selection")
 	}
 	card := new(resetCard)
-	cmd, err := parse([]string{"card", "reset", "--operational", "--default-address"})
+	cmd, err := Parse([]string{"card", "reset", "--operational", "--default-address"})
 	if err != nil {
 		t.Fatal(err)
 	}

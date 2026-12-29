@@ -16,6 +16,7 @@ import (
 	"github.com/damonto/euicc-go/bertlv"
 	rsphttp "github.com/damonto/euicc-go/http"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
@@ -45,12 +46,16 @@ type downloadFixture struct {
 	info2              []byte
 	info2Reads         int
 	initRequests       int
-	legacyServer       bool
+	version            Version
+	serverVersion      Version
+	omitStapling       bool
 	omitServerCaps     bool
 	serverCapabilities []byte
 	cancelReports      int
 	emptyAuthReply     bool
 	badSignature       bool
+	unexpectedCRL      bool
+	badSigned2DER      bool
 	authAPDU           *bertlv.TLV
 	info1              []byte
 	metadata           *bertlv.TLV
@@ -80,11 +85,13 @@ func newDownloadFixture(t *testing.T) *downloadFixture {
 	meta := children(constructed(37), value(sgp22.TagICCID, make([]byte, 10)),
 		value(sgp22.TagServiceProviderName, []byte("Operator")), value(sgp22.TagProfileName, []byte("Travel")))
 	// Long-form BER length and an unmodelled field make re-encoding detectable.
-	info1 := []byte{0xbf, 0x20, 0x81, 47, 0x82, 3, 2, 1, 0, 0xa9, 0, 0xaa, 0}
+	// Advertise distinct signing keys for servers using either CI list.
+	info1 := []byte{0xbf, 0x20, 0x81, 69, 0x82, 3, 2, 1, 0, 0xa9, 0, 0xaa, 22, 4, 20}
+	info1 = append(info1, bytes.Repeat([]byte{2}, 20)...)
 	info1 = append(info1, 0xb1, 22, 4, 20)
 	info1 = append(info1, make([]byte, 20)...)
 	info1 = append(info1, 0x88, 4, 0, 0x28, 0x11, 0x61, 0x93, 3, 3, 1, 0, 0x8b, 1, 1)
-	return &downloadFixture{t: t, metadata: meta, info1: info1, ack: 204}
+	return &downloadFixture{t: t, metadata: meta, info1: info1, ack: 204, version: V3, serverVersion: V3}
 }
 
 func (f *downloadFixture) packageForCard() *bertlv.TLV {
@@ -139,7 +146,10 @@ func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unm
 			return response.(sgp22.ResponseAPDUUnmarshaler).UnmarshalResponseAPDU(f.info2)
 		}
 		return response.(sgp22.ResponseAPDUUnmarshaler).UnmarshalResponseAPDU(f.info1)
-	case *sgp22v3.AuthenticateServerRequest:
+	case *sgp22v2.AuthenticateServerRequest, *sgp22v3.AuthenticateServerRequest:
+		if _, v2 := request.(*sgp22v2.AuthenticateServerRequest); v2 != (f.version == V2) {
+			return fmt.Errorf("unexpected %T for client version %d", request, f.version)
+		}
 		wire, err := request.MarshalBERTLV()
 		if err != nil {
 			return err
@@ -181,6 +191,39 @@ func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unm
 	return response.UnmarshalBERTLV(reply)
 }
 
+func (f *downloadFixture) checkInitiateAuthentication(body io.Reader) error {
+	dec := json.NewDecoder(body)
+	// A v2 request must omit lpaRspCapability entirely, even when null.
+	dec.DisallowUnknownFields()
+	var info1 []byte
+	if f.version == V2 {
+		var request sgp22v2.ES9InitiateAuthenticationRequest
+		if err := dec.Decode(&request); err != nil {
+			return err
+		}
+		if len(request.Challenge) != 16 || request.Address == "" {
+			return errors.New("missing v2 challenge or server address")
+		}
+		info1 = request.Info1
+	} else {
+		var request sgp22v3.ES9InitiateAuthenticationRequest
+		if err := dec.Decode(&request); err != nil {
+			return err
+		}
+		capability := request.LPARSPCapability
+		if !hasTag(capability, primitive(5)) || !bytes.Equal(capability.Value, []byte{2, 0xc4}) {
+			return errors.New("missing or invalid LPA capability in v3 initiateAuthentication")
+		}
+		info1 = request.Info1
+	}
+	if f.expectedInfo1 != nil && bytes.Equal(info1, f.expectedInfo1) {
+		f.pinnedRequests++
+	} else if !bytes.Equal(info1, f.info1) {
+		return errors.New("euiccInfo1 changed in transit")
+	}
+	return nil
+}
+
 func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer req.Body.Close()
 	status := http.StatusOK
@@ -189,17 +232,8 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch path.Base(req.URL.Path) {
 	case "initiateAuthentication":
 		f.initRequests++
-		var request sgp22v3.ES9InitiateAuthenticationRequest
-		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+		if err := f.checkInitiateAuthentication(req.Body); err != nil {
 			return nil, err
-		}
-		if capability := request.LPARSPCapability; capability == nil || !capability.Tag.Equal(primitive(5)) || !bytes.Equal(capability.Value, []byte{2, 0xc4}) {
-			return nil, errors.New("missing LPA capability in initiateAuthentication")
-		}
-		if f.expectedInfo1 != nil && bytes.Equal(request.Info1, f.expectedInfo1) {
-			f.pinnedRequests++
-		} else if !bytes.Equal(request.Info1, f.info1) {
-			return nil, errors.New("euiccInfo1 changed in transit")
 		}
 		host := req.URL.Host
 		if f.serverMismatch {
@@ -218,14 +252,20 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		if f.badSignature {
 			reply["serverSignature1"] = value(bertlv.Application.Primitive(55), []byte{0})
 		}
-		if f.legacyServer {
-			reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), make([]byte, 20))
+		if f.serverVersion == V2 {
+			reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), bytes.Repeat([]byte{2}, 20))
 		} else {
-			signed1.Children = append(signed1.Children, children(constructed(5), value(primitive(0), []byte{3, 1, 0}), value(primitive(1), []byte{0xff}), value(primitive(2), make([]byte, 20))))
+			stapled := byte(0xff)
+			if f.omitStapling {
+				stapled = 0
+			}
+			signed1.Children = append(signed1.Children, children(constructed(5), value(primitive(0), []byte{3, 1, 0}), value(primitive(1), []byte{stapled}), value(primitive(2), make([]byte, 20))))
 			if !f.omitServerCaps {
 				signed1.Children = append(signed1.Children, value(primitive(6), serverCaps))
 			}
 			reply["euiccCiPKIdToBeUsed"] = value(bertlv.Universal.Primitive(4), nil)
+		}
+		if f.serverVersion == V3 && !f.omitStapling || f.unexpectedCRL {
 			reply["crlList"] = children(constructed(2))
 		}
 		// subjectAltName with registeredID 1.2.3, signed and checked by the card.
@@ -234,6 +274,17 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		authority := children(sequence, value(bertlv.Universal.Primitive(6), []byte{0x55, 0x1d, 0x23}), value(bertlv.Universal.Primitive(4), aki))
 		reply["serverCertificate"] = children(sequence, children(sequence, children(constructed(3), children(sequence, extension, authority))))
 	case "authenticateClient":
+		if f.version == V2 {
+			var request sgp22v2.ES9AuthenticateClientRequest
+			dec := json.NewDecoder(req.Body)
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&request); err != nil {
+				return nil, err
+			}
+			if !bytes.Equal(request.TransactionID, []byte{1}) || !hasTag(request.Response, constructed(56)) {
+				return nil, errors.New("invalid v2 authenticateClient request")
+			}
+		}
 		if f.emptyAuthReply {
 			break
 		}
@@ -260,7 +311,10 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 			break
 		}
 		reply["smdpSigned2"] = children(sequence, value(primitive(0), []byte{1}), value(bertlv.Universal.Primitive(1), []byte{0}))
-		if f.rpmAfterInstall {
+		if f.badSigned2DER {
+			// Valid BER, but the length of the transaction ID uses long form.
+			reply["smdpSigned2"] = []byte{0x30, 7, 0x80, 0x81, 1, 1, 1, 1, 0}
+		} else if f.rpmAfterInstall {
 			signed := reply["smdpSigned2"].(*bertlv.TLV)
 			signed.Children = append(signed.Children, value(bertlv.Universal.Primitive(5), nil))
 		}
@@ -302,7 +356,7 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (f *downloadFixture) client() *Client {
-	return &Client{APDU: f, HTTP: &rsphttp.Client{Client: &http.Client{Transport: f}}}
+	return &Client{version: f.version, APDU: f, HTTP: &rsphttp.Client{Client: &http.Client{Transport: f}}}
 }
 
 func (f *downloadFixture) options() *DownloadOptions {

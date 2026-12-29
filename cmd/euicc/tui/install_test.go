@@ -64,6 +64,9 @@ func newInstallHarness(t *testing.T, card app.Session, discovery bool) *installH
 	m := newModel(nil)
 	m.busy = ""
 	m.conn.card = card
+	if discovery {
+		m.version = lpa.V3
+	}
 	m.startInstall(discovery)
 	t.Cleanup(m.cancelInstall)
 	return &installHarness{t: t, m: m, msgs: make(chan tea.Msg, 16)}

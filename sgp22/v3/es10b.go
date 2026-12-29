@@ -3,7 +3,6 @@ package sgp22
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/bertlv/primitive"
@@ -70,7 +69,6 @@ func (r *ListNotificationRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 //
 // See SGP.22 v3.1 §5.7.13, ES10b.AuthenticateServer.
 type AuthenticateServerRequest struct {
-	LegacyCard                 bool
 	CardCapabilities           sgp22.CapabilityBits
 	ContextKind                byte // 0 common authentication, 1 device change, 2 profile recovery
 	Operation                  byte // bit 0 profile download, bit 1 RPM
@@ -92,28 +90,17 @@ type AuthenticateServerRequest struct {
 }
 
 func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest {
-	return &ES9AuthenticateClientRequest{LegacyCard: r.LegacyCard, TransactionID: r.TransactionID, DeleteNotificationForDC: r.DeleteNotificationForDC}
+	return &ES9AuthenticateClientRequest{TransactionID: r.TransactionID, DeleteNotificationForDC: r.DeleteNotificationForDC}
 }
 
 func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
-	// §4.2 and Annex N define the IMEI layout by LPA edition. The card
-	// capability controls only the fields marked DeviceInfoExtensibilitySupported.
-	deviceInfo, err := sgp22.AuthenticationDeviceInfo(r.IMEI, r.Capabilities)
+	var testMode *bertlv.TLV
+	if r.DeviceTestMode {
+		testMode = bertlv.NewValue(bertlv.ContextSpecific.Primitive(4), nil)
+	}
+	deviceInfo, err := sgp22.AuthenticationDeviceInfoForCard(r.IMEI, r.Capabilities, r.CardCapabilities, testMode, r.LPARSPCapability)
 	if err != nil {
 		return nil, err
-	}
-	extended := r.CardCapabilities.Has(sgp22.RSPDeviceInfoExtensibility) || (!r.LegacyCard && r.CardCapabilities == nil)
-	if !extended {
-		caps := deviceInfo.First(bertlv.ContextSpecific.Constructed(1))
-		caps.Children = slices.DeleteFunc(caps.Children, func(field *bertlv.TLV) bool {
-			return field.Tag.Value() > uint64(sgp22.Contactless)
-		})
-	}
-	if extended && r.DeviceTestMode {
-		deviceInfo.Children = append(deviceInfo.Children, bertlv.NewValue(bertlv.ContextSpecific.Primitive(4), nil))
-	}
-	if extended && r.LPARSPCapability != nil {
-		deviceInfo.Children = append(deviceInfo.Children, r.LPARSPCapability)
 	}
 	if r.ContextKind != 0 && (r.MatchingID != nil || r.Operation != 0 || r.MatchingIDSource != nil) {
 		return nil, errors.New("common authentication fields in device-change context")

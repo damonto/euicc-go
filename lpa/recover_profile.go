@@ -31,7 +31,7 @@ func (c Client) RecoverProfileWithRPM(ctx context.Context, store RecoveryStore, 
 }
 
 func (c Client) recoverProfile(ctx context.Context, store RecoveryStore, iccid sgp22.ICCID, opts *DownloadOptions, rpm *RPMOptions) (*ManagementEventResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	if store == nil || opts == nil || opts.Confirm == nil || len(iccid) != 10 {

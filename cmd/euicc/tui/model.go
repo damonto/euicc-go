@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/lpa"
 )
 
 type screen uint8
@@ -35,6 +36,7 @@ type model struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	conn     *connection
+	version  lpa.Version
 	quitting bool
 
 	screen          screen
@@ -82,8 +84,15 @@ func newModel(b app.Backend) *model {
 	}
 }
 
+// Run starts the terminal with the default RSP version.
 func Run(b app.Backend, input io.Reader, output io.Writer) error {
+	return RunWithVersion(b, input, output, lpa.V2)
+}
+
+// RunWithVersion uses the selected RSP version for all card sessions.
+func RunWithVersion(b app.Backend, input io.Reader, output io.Writer, version lpa.Version) error {
 	m := newModel(b)
+	m.version = version
 	_, err := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output)).Run()
 	m.cancel()
 	return errors.Join(err, m.conn.shutdown())
@@ -168,13 +177,13 @@ func (m *model) choose(d app.Device) tea.Cmd {
 
 func (m *model) open(slot int) tea.Cmd {
 	m.inspector.reset()
-	t, err := m.target.Device.Target(slot)
+	t, err := m.target.WithSlot(slot)
 	if err != nil {
 		m.notice = err.Error()
 		return nil
 	}
 	m.stopPreviews()
-	t.MEP, t.Port = m.target.MEP, m.target.Port
+	t.Version = m.version
 	m.target, m.screen, m.notice = t, profilesScreen, ""
 	return m.openCard(t)
 }

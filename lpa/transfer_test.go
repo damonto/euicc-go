@@ -75,7 +75,7 @@ func (f *storedTransferFixture) Transmit(req bertlv.Marshaler, res bertlv.Unmars
 
 func TestStoredTransferResumesAfterLostDeleteResponse(t *testing.T) {
 	f := &storedTransferFixture{installed: true, code: "1$dp.example$TRANSFER", lostDeleteResponse: true}
-	client := Client{HTTP: new(rsphttp.Client), APDU: f}
+	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
 	iccid := make(sgp22.ICCID, 10)
 	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
 	code, err := client.TransferProfile(t.Context(), iccid, opts)
@@ -95,7 +95,7 @@ func TestStoredTransferResumesAfterLostDeleteResponse(t *testing.T) {
 
 func TestStoredTransferPreservesSourceOnWriteFailureOrChangedConfiguration(t *testing.T) {
 	f := &storedTransferFixture{installed: true, code: "1$dp.example$TRANSFER", writesFail: true}
-	client := Client{HTTP: new(rsphttp.Client), APDU: f}
+	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
 	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
 	try := func() {
 		t.Helper()
@@ -111,7 +111,7 @@ func TestStoredTransferPreservesSourceOnWriteFailureOrChangedConfiguration(t *te
 
 func TestDeviceChangeDetectsLostVerifiedResponse(t *testing.T) {
 	f := &storedTransferFixture{handoff: &TransferHandoff{AwaitingVerification: true}}
-	client := Client{HTTP: new(rsphttp.Client), APDU: f}
+	client := Client{version: V3, HTTP: new(rsphttp.Client), APDU: f}
 	opts := TransferOptions{Handoff: f, Confirm: func(context.Context, *sgp22v3.ProfileInfo, *sgp22v3.LocalisedTextMessage) error { return nil }}
 	code, err := client.TransferProfile(t.Context(), make(sgp22.ICCID, 10), opts)
 	if code != nil || !errors.Is(err, ErrStateUncertain) || f.handoff == nil || f.deletes != 0 {

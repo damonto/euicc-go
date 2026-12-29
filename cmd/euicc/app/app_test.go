@@ -35,6 +35,18 @@ func TestDeviceDisplayName(t *testing.T) {
 	}
 }
 
+func TestWithSlotPreservesConnectionSettings(t *testing.T) {
+	target := Target{Device: Device{Driver: "qmi", Device: "/dev/test"}, Version: lpa.V3}
+	got, err := target.WithSlot(0)
+	if err != nil || got.Version != lpa.V3 || got.Slot != 1 || target.Slot != 0 {
+		t.Fatalf("default QMI slot = %+v, original %+v, err %v", got, target, err)
+	}
+	reader := Target{Device: Device{Driver: "ccid", Device: "Reader"}, Version: lpa.V3, MEP: iso7816.MEPB, Port: new(uint8(1))}
+	if got, err := reader.WithSlot(0); err != nil || got != reader {
+		t.Fatalf("reader settings changed: %+v, err %v", got, err)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	reader := Device{Driver: "ccid", Device: "my reader"}
 	modem := Device{Driver: "qmi", Device: "/dev/modem"}

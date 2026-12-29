@@ -11,10 +11,11 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-// InitiateAuthentication initiates the authentication process.
+// InitiateAuthentication starts authentication using the client's RSP version.
 //
 // See SGP.22 v3.1 §5.6.1, ES9p.InitiateAuthentication.
 func (c *Client) InitiateAuthentication(address *url.URL) (*sgp22v3.ES9InitiateAuthenticationResponse, error) {
@@ -26,29 +27,15 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 		return nil, err
 	}
 	c.HTTP.Client.CloseIdleConnections()
-	request := sgp22v3.ES9InitiateAuthenticationRequest{Address: address.Host}
 	info, err := c.EUICCInfo1()
 	if err != nil {
 		return nil, err
 	}
-	request.Info1 = info.ResponseData
-	request.LPARSPCapability = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4}) // CRL stapling, certificate chains and signed SM-DS responses
-	capabilities := info.RSPCapabilities
-	// Pre-v3 cards report their RSP capabilities only in EUICCInfo2.
-	legacyCard := capabilities == nil
-	if legacyCard {
-		if info.LowestSVN.Major != 2 || info.HighestSVN != nil || info.SigningKeyIDsV3 != nil {
-			return nil, errors.New("inconsistent eUICC version and capabilities")
-		}
-		info2, err := c.EUICCInfo2()
-		if err != nil {
-			return nil, err
-		}
-		if info2.LowestSVN != info.LowestSVN || info2.RSPCapabilities.Has(sgp22v3.RSPCapabilitiesInInfo1) {
-			return nil, errors.New("inconsistent EUICCInfo1 and EUICCInfo2")
-		}
-		capabilities = info2.RSPCapabilities
+	capabilities, err := c.cardCapabilities(info)
+	if err != nil {
+		return nil, err
 	}
+	info1 := info.ResponseData
 	var prefix []byte
 	if ciIndicator != "" {
 		prefix, err = parseIndicator(ciIndicator)
@@ -64,21 +51,39 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 		if len(keys.Children) == 0 {
 			return nil, errors.New("no verification CI matches the supplied indicator")
 		}
-		request.Info1, err = restricted.Bytes()
+		info1, err = restricted.Bytes()
 		if err != nil {
 			return nil, err
 		}
 	}
-	if request.Challenge, err = c.EUICCChallenge(); err != nil {
-		return nil, err
-	}
-	r, err := sgp22.InvokeHTTP(c.HTTP, address, &request)
+	challenge, err := c.EUICCChallenge()
 	if err != nil {
 		return nil, err
 	}
-	r.LegacyCard = legacyCard
+	var request sgp22.HTTPRequest[*sgp22v3.ES9InitiateAuthenticationResponse]
+	var lpaCaps *bertlv.TLV
+	if c.version == V2 {
+		request = &v2InitiateAuthentication{sgp22v2.ES9InitiateAuthenticationRequest{
+			Address: address.Host, Challenge: challenge, Info1: info1,
+		}}
+	} else {
+		// CRL stapling, certificate chains and signed SM-DS responses.
+		lpaCaps = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4})
+		request = &sgp22v3.ES9InitiateAuthenticationRequest{
+			Address: address.Host, Challenge: challenge, Info1: info1, LPARSPCapability: lpaCaps,
+		}
+	}
+	r, err := sgp22.InvokeHTTP(c.HTTP, address, request)
+	if err != nil {
+		return nil, err
+	}
+	if info.RSPCapabilities == nil && r.Signed1.First(bertlv.ContextSpecific.Constructed(5)) != nil {
+		return nil, errors.New("unexpected signed v3 context without RSP capabilities in EUICCInfo1")
+	}
 	r.CardCapabilities = capabilities
-	if err := checkIdentity(r.CardRequest(), address.Host, oid); err != nil {
+	r.LPARSPCapability = lpaCaps
+	card := r.CardRequest()
+	if _, err := c.checkIdentity(card, address.Host, oid); err != nil {
 		return nil, err
 	}
 	keys := info.SigningKeyIDs
@@ -89,9 +94,8 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 	if selected == nil || !slices.ContainsFunc(keys, func(key []byte) bool { return bytes.Equal(key, selected.Value) }) {
 		return nil, errors.New("server selected an unadvertised signing CI")
 	}
-	r.LPARSPCapability = request.LPARSPCapability
 	if len(prefix) > 0 {
-		key, err := serverAuthorityKeyID(r.CardRequest())
+		key, err := serverAuthorityKeyID(card)
 		if err != nil {
 			return nil, err
 		}
@@ -99,8 +103,7 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 			return nil, errors.New("server certificate chain does not match allowed CI")
 		}
 	}
-	challenge := r.Signed1.First(bertlv.ContextSpecific.Primitive(1))
-	if !bytes.Equal(challenge.Value, request.Challenge) {
+	if !bytes.Equal(r.Signed1.First(bertlv.ContextSpecific.Primitive(1)).Value, challenge) {
 		return nil, errors.New("signed eUICC challenge mismatch")
 	}
 	return r, nil

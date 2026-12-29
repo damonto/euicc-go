@@ -23,14 +23,15 @@ type ListNotificationRequest = sgp22.ListNotificationRequest[sgp22.NotificationE
 //
 // See https://aka.pw/sgp22/v2.5#page=195 (Section 5.7.13, ES10b.AuthenticateServer)
 type AuthenticateServerRequest struct {
-	TransactionID []byte
-	Signed1       *bertlv.TLV
-	Signature1    *bertlv.TLV
-	UsedIssuer    *bertlv.TLV
-	Certificate   *bertlv.TLV
-	IMEI          IMEI
-	MatchingID    []byte
-	Capabilities  sgp22.DeviceCapabilities
+	CardCapabilities sgp22.CapabilityBits
+	TransactionID    []byte
+	Signed1          *bertlv.TLV
+	Signature1       *bertlv.TLV
+	UsedIssuer       *bertlv.TLV
+	Certificate      *bertlv.TLV
+	IMEI             IMEI
+	MatchingID       []byte
+	Capabilities     sgp22.DeviceCapabilities
 }
 
 func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest {
@@ -38,7 +39,7 @@ func (r *AuthenticateServerRequest) CardResponse() *ES9AuthenticateClientRequest
 }
 
 func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
-	deviceInfo, err := sgp22.AuthenticationDeviceInfo(r.IMEI, r.Capabilities)
+	deviceInfo, err := sgp22.AuthenticationDeviceInfoForCard(r.IMEI, r.Capabilities, r.CardCapabilities)
 	if err != nil {
 		return nil, err
 	}

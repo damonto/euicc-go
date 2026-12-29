@@ -239,7 +239,11 @@ func TestRPMPortSelectionAndLoadFailure(t *testing.T) {
 			for _, op := range tc.operations {
 				pkg.Children = append(pkg.Children, children(sequence, children(constructed(op), value(sgp22.TagICCID, make([]byte, 10)))))
 			}
-			reply := &sgp22v3.ES9AuthenticateClientResponse{Kind: sgp22v3.AuthenticationRPM, TransactionID: []byte{1}, Signed3: children(sequence, value(primitive(0), []byte{1}), pkg), Signature3: signature()}
+			reply := &sgp22v3.ES9AuthenticateClientResponse{
+				Kind: sgp22v3.AuthenticationRPM, TransactionID: []byte{1},
+				ServerCapabilities: sgp22.CapabilityBits{true, true},
+				Signed3:            children(sequence, value(primitive(0), []byte{1}), pkg), Signature3: signature(),
+			}
 			opts := RPMOptions{TargetPort: new(byte(2)), Confirm: func(context.Context, []RPMCommand) error { return nil }}
 			_, _, err := c.executeRPM(t.Context(), &url.URL{Scheme: "https", Host: "dp.example"}, reply, opts)
 			if !apdu.IsStatus(err, 0x6a80) || !slices.Equal(f.cancellations, []sgp22.CancelSessionReason{sgp22v3.CancelSessionReasonLoadRPMPackageError}) {

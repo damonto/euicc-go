@@ -38,13 +38,16 @@ func (f *downloadForm) acceptPayload(text string) bool {
 	return true
 }
 
-func (f *downloadForm) activationCode() (string, error) {
+func (f *downloadForm) activationCode(version lpa.Version) (string, error) {
 	ac := lpa.ActivationCode{
 		SMDP:       &url.URL{Scheme: "https", Host: strings.TrimSpace(f.host)},
 		MatchingID: strings.TrimSpace(f.matching),
 	}
 	if f.payload != nil && strings.EqualFold(f.payload.SMDP.Host, ac.SMDP.Host) {
 		if f.payload.MatchingID == ac.MatchingID {
+			if f.payload.DeleteNotificationForDC != nil && version != lpa.V3 {
+				return "", errUseV3
+			}
 			encoded, err := f.payload.MarshalText()
 			return string(encoded), err
 		}
@@ -93,7 +96,7 @@ func (f *downloadForm) paste(text string, status *string) {
 	*status = ""
 }
 
-func (f *downloadForm) submit(flow *installFlow) bool {
+func (f *downloadForm) submit(flow *installFlow, version lpa.Version) bool {
 	for _, value := range []string{f.host, f.matching} {
 		if isActivationPayload(value) {
 			if !f.acceptPayload(value) {
@@ -112,7 +115,7 @@ func (f *downloadForm) submit(flow *installFlow) bool {
 		f.focus = hostField
 		return false
 	}
-	ac, err := f.activationCode()
+	ac, err := f.activationCode(version)
 	if err != nil {
 		flow.status = err.Error()
 		return false

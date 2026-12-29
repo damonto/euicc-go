@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/bertlv/primitive"
@@ -471,6 +472,13 @@ func (*ListNotificationRequest[E]) Tag() bertlv.Tag { return []byte{0xbf, 0x28} 
 
 // AuthenticationDeviceInfo encodes the TAC, terminal capabilities and optional full IMEI.
 func AuthenticationDeviceInfo(imei []byte, capabilities bertlv.Marshaler) (*bertlv.TLV, error) {
+	return AuthenticationDeviceInfoForCard(imei, capabilities, nil)
+}
+
+// AuthenticationDeviceInfoForCard limits the encoded terminal capabilities and
+// optional DeviceInfo fields to those supported by the card. A nil capability
+// list leaves the supplied fields unrestricted.
+func AuthenticationDeviceInfoForCard(imei []byte, capabilities bertlv.Marshaler, cardCaps CapabilityBits, extensions ...*bertlv.TLV) (*bertlv.TLV, error) {
 	if len(imei) != 4 && len(imei) != 8 {
 		return nil, errors.New("IMEI must be 4 or 8 bytes")
 	}
@@ -481,6 +489,17 @@ func AuthenticationDeviceInfo(imei []byte, capabilities bertlv.Marshaler) (*bert
 	info := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(1), bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), imei[:4]), caps)
 	if len(imei) == 8 {
 		info.Children = append(info.Children, bertlv.NewValue(bertlv.ContextSpecific.Primitive(2), imei))
+	}
+	if cardCaps != nil && !cardCaps.Has(RSPDeviceInfoExtensibility) {
+		caps.Children = slices.DeleteFunc(caps.Children, func(field *bertlv.TLV) bool {
+			return field.Tag.Value() > uint64(Contactless)
+		})
+		return info, nil
+	}
+	for _, field := range extensions {
+		if field != nil {
+			info.Children = append(info.Children, field)
+		}
 	}
 	return info, nil
 }

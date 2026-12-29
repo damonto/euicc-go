@@ -93,14 +93,20 @@ func TestSignedEventProfileSelection(t *testing.T) {
 	}
 }
 
-func TestLegacyCardSessionStateSurvivesDecoding(t *testing.T) {
-	init := ES9InitiateAuthenticationResponse{LegacyCard: true}
-	if err := json.Unmarshal([]byte("{\"LegacyCard\":false}"), &init); err != nil {
+func TestServerCannotSetLocalCapabilities(t *testing.T) {
+	var init ES9InitiateAuthenticationResponse
+	if err := json.Unmarshal([]byte(`{"CardCapabilities":[true],"LPARSPCapability":"hQICxA=="}`), &init); err != nil {
 		t.Fatal(err)
 	}
 	req := init.CardRequest()
+	if req.CardCapabilities != nil || req.LPARSPCapability != nil {
+		t.Fatal("server supplied card or LPA capabilities")
+	}
 	reply := req.CardResponse().RemoteResponse()
-	if err := json.Unmarshal([]byte("{\"LegacyCard\":false}"), reply); err != nil || !reply.LegacyCard {
-		t.Fatalf("lost local card edition: %v", err)
+	if err := json.Unmarshal([]byte(`{"CardCapabilities":[true],"ServerCapabilities":[true]}`), reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.CardCapabilities != nil || reply.ServerCapabilities != nil {
+		t.Fatal("server supplied unverified session capabilities")
 	}
 }

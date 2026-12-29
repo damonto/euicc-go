@@ -48,7 +48,7 @@ type TransferHandoffStore interface {
 // TransferProfile authorizes migration on the source eUICC. Use the returned
 // activation code on the destination only after deletion notifications are acknowledged.
 func (c Client) TransferProfile(ctx context.Context, iccid sgp22.ICCID, opts TransferOptions) (*ActivationCode, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	if opts.Confirm == nil {

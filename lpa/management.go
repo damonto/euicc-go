@@ -42,7 +42,7 @@ type RPMResult struct {
 
 // RunRPM retrieves and executes successive packages while the managing SM-DP+ indicates rpmPending.
 func (c Client) RunRPM(ctx context.Context, ac *ActivationCode, opts RPMOptions) ([]RPMResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	if ac == nil {

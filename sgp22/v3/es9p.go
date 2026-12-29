@@ -25,7 +25,6 @@ func (r *ES9InitiateAuthenticationRequest) RemoteResponse() *ES9InitiateAuthenti
 }
 
 type ES9InitiateAuthenticationResponse struct {
-	LegacyCard        bool                 `json:"-"`
 	CardCapabilities  sgp22.CapabilityBits `json:"-"`
 	LPARSPCapability  *bertlv.TLV          `json:"-"`
 	*sgp22.Header     `json:"header"`
@@ -40,7 +39,6 @@ type ES9InitiateAuthenticationResponse struct {
 
 func (r *ES9InitiateAuthenticationResponse) CardRequest() *AuthenticateServerRequest {
 	return &AuthenticateServerRequest{
-		LegacyCard:        r.LegacyCard,
 		CardCapabilities:  r.CardCapabilities,
 		TransactionID:     r.TransactionID,
 		LPARSPCapability:  r.LPARSPCapability,
@@ -61,7 +59,6 @@ type ES9BoundProfilePackageResponse = sgp22.ES9BoundProfilePackageResponse[LoadB
 // region Section 5.6.3, ES9+.AuthenticateClient
 
 type ES9AuthenticateClientRequest struct {
-	LegacyCard              bool            `json:"-"`
 	DeleteNotificationForDC *bertlv.TLV     `json:"deleteNotificationForDc,omitempty"`
 	TransactionID           sgp22.HexString `json:"transactionId"`
 	Response                *bertlv.TLV     `json:"authenticateServerResponse"`
@@ -72,7 +69,7 @@ func (r *ES9AuthenticateClientRequest) URL(address *url.URL) *url.URL {
 }
 
 func (r *ES9AuthenticateClientRequest) RemoteResponse() *ES9AuthenticateClientResponse {
-	return &ES9AuthenticateClientResponse{LegacyCard: r.LegacyCard}
+	return new(ES9AuthenticateClientResponse)
 }
 
 func (r *ES9AuthenticateClientRequest) UnmarshalBERTLV(tlv *bertlv.TLV) error {
@@ -89,6 +86,7 @@ func (r *ES9AuthenticateClientRequest) Valid() error {
 
 // ServerRspCapability bit positions from SGP.22 §5.7.13.
 const (
+	ServerCRLStapling             = 0
 	ServerEventListSigning        = 1
 	ServerCancelForEmptyNames     = 3
 	ServerCancelForSessionAborted = 4
@@ -105,10 +103,10 @@ const (
 )
 
 type ES9AuthenticateClientResponse struct {
-	// ServerCapabilities is taken locally from the card-authenticated serverSigned1.
+	// ServerCapabilities comes from the card-authenticated serverSigned1.
+	// It is nil when the session cannot use v3 operations.
 	ServerCapabilities sgp22.CapabilityBits `json:"-"`
 	CardCapabilities   sgp22.CapabilityBits `json:"-"`
-	LegacyCard         bool                 `json:"-"`
 	// PendingRPMCI is derived locally from the authenticated server certificate chain.
 	PendingRPMCI                string                   `json:"-"`
 	Kind                        AuthenticationResultKind `json:"-"`

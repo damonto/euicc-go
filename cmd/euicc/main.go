@@ -21,16 +21,21 @@ func main() {
 
 func run(args []string, stdin, stdout *os.File, stderr io.Writer) int {
 	backend := app.Hardware{}
-	if len(args) > 0 {
+	cmd, err := cli.Parse(args)
+	if err != nil {
+		return cli.Usage(err, stdout, stderr)
+	}
+	version, interactive := cmd.InteractiveVersion()
+	if !interactive {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		return cli.Run(ctx, args, stdin, stdout, stderr, backend)
+		return cmd.Run(ctx, stdin, stdout, stderr, backend)
 	}
 	if !term.IsTerminal(stdin.Fd()) || !term.IsTerminal(stdout.Fd()) {
 		fmt.Fprintln(stderr, "euicc requires an interactive terminal. Run euicc --help for CLI commands.")
 		return 2
 	}
-	if err := tui.Run(backend, stdin, stdout); err != nil {
+	if err := tui.RunWithVersion(backend, stdin, stdout, version); err != nil {
 		fmt.Fprintf(stderr, "euicc: %v\n", err)
 		return 1
 	}

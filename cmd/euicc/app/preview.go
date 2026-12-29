@@ -43,7 +43,7 @@ func (h Hardware) PreviewProfiles(ctx context.Context, target Target) ([]ActiveP
 		return nil, err
 	}
 	allSlots := target.Driver == "qmi" && target.Slot == 0
-	target, err := target.Device.Target(target.Slot)
+	target, err := target.WithSlot(target.Slot)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +159,7 @@ func openQMIPreview(ctx context.Context, target Target) (Session, error) {
 	if err != nil {
 		return nil, errors.Join(err, modem.Close())
 	}
-	client, err := lpa.New(&lpa.Options{Channel: channel})
+	client, err := lpa.New(&lpa.Options{Channel: channel, Version: target.Version})
 	if err != nil {
 		return nil, errors.Join(err, channel.Disconnect())
 	}
