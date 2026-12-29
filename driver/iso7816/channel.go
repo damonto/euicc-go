@@ -25,13 +25,26 @@ type Transmitter interface {
 }
 
 // Option configures a Channel.
-type Option func(*Channel)
+type Option func(*config)
+
+type config struct {
+	ports   *portConfiguration
+	timeout time.Duration
+}
+
+func applyOptions(options []Option) config {
+	cfg := config{timeout: defaultTimeout}
+	for _, option := range options {
+		option(&cfg)
+	}
+	return cfg
+}
 
 // WithTimeout sets the timeout for each transport operation. A non-positive
 // timeout makes operations expire immediately.
 func WithTimeout(timeout time.Duration) Option {
-	return func(channel *Channel) {
-		channel.timeout = timeout
+	return func(cfg *config) {
+		cfg.timeout = timeout
 	}
 }
 
@@ -49,11 +62,33 @@ type Channel struct {
 
 // NewChannel creates a logical-channel adapter over tx. Tx must not be nil.
 func NewChannel(tx Transmitter, options ...Option) *Channel {
-	channel := &Channel{tx: tx, timeout: defaultTimeout}
-	for _, option := range options {
-		option(channel)
+	return applyOptions(options).newChannel(tx)
+}
+
+// OpenChannel opens and initializes a logical-channel adapter. The opener
+// receives the requested MEP mode so it can acquire the appropriate access.
+// If initialization fails, OpenChannel closes the transport.
+func OpenChannel(open func(context.Context, MEPMode) (Transmitter, error), options ...Option) (*Channel, error) {
+	cfg := applyOptions(options)
+	mode := SEP
+	if cfg.ports != nil {
+		mode = cfg.ports.mode
 	}
-	return channel
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
+	tx, err := open(ctx, mode)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	channel := cfg.newChannel(tx)
+	if err := channel.Connect(); err != nil {
+		return nil, errors.Join(err, channel.Disconnect())
+	}
+	return channel, nil
+}
+
+func (cfg config) newChannel(tx Transmitter) *Channel {
+	return &Channel{tx: tx, ports: cfg.ports, timeout: cfg.timeout}
 }
 
 // Connect initializes the eUICC transport.

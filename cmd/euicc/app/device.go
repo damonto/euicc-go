@@ -187,15 +187,14 @@ func (Hardware) Open(target Target) (Session, error) {
 	}
 	var ch driver.SmartCardChannel
 	if target.Driver == "ccid" {
-		options := []iso7816.Option{iso7816.WithMEP(iso7816.SEP, 0, 0)}
+		var highestPort, commandPort byte
 		if target.MEP != iso7816.SEP {
-			var commandPort byte
-			if target.MEP == iso7816.MEPB && target.Port != nil {
-				commandPort = *target.Port
-			}
-			options = append(options, iso7816.WithMEP(target.MEP, 31, commandPort))
+			highestPort = 31
 		}
-		ch = ccid.NewWithReader(target.Device.Device, options...)
+		if target.MEP == iso7816.MEPB && target.Port != nil {
+			commandPort = *target.Port
+		}
+		ch = ccid.NewWithReader(target.Device.Device, iso7816.WithMEP(target.MEP, highestPort, commandPort))
 	} else {
 		ch, err = qcom.NewQMI(qcom.WithAutoDetect(target.Device.Device), qcom.WithSlot(uint8(target.Slot)))
 		if err != nil {

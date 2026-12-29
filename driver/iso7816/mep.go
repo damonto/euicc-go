@@ -24,9 +24,11 @@ type portConfiguration struct {
 	highest, command byte
 }
 
-// WithMEP requests the specified mode when opening a PC/SC connection.
+// WithMEP configures eSIM port negotiation and proactive command handling.
 func WithMEP(mode MEPMode, highestPort, commandPort byte) Option {
-	return func(c *Channel) { c.ports = &portConfiguration{mode, highestPort, commandPort} }
+	return func(cfg *config) {
+		cfg.ports = &portConfiguration{mode: mode, highest: highestPort, command: commandPort}
+	}
 }
 
 func (c *Channel) initializePorts(ctx context.Context) error {

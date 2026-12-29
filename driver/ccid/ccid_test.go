@@ -2,6 +2,8 @@ package ccid
 
 import (
 	"testing"
+
+	"github.com/damonto/euicc-go/driver/iso7816"
 )
 
 func TestSetReaderReturnsStateErrors(t *testing.T) {
@@ -10,7 +12,7 @@ func TestSetReaderReturnsStateErrors(t *testing.T) {
 		t.Fatal("SetReader() error = nil, want closed reader error")
 	}
 
-	reader = &Reader{connected: true}
+	reader = &Reader{channel: new(iso7816.Channel)}
 	if err := reader.SetReader("reader"); err == nil {
 		t.Fatal("SetReader() error = nil, want connected reader error")
 	}

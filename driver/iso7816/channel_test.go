@@ -14,6 +14,7 @@ type fakeTransmitter struct {
 	responses [][]byte
 	transmit  func(context.Context, []byte) ([]byte, error)
 	closed    bool
+	closeErr  error
 }
 
 func (f *fakeTransmitter) Transmit(ctx context.Context, request []byte) ([]byte, error) {
@@ -31,7 +32,7 @@ func (f *fakeTransmitter) Transmit(ctx context.Context, request []byte) ([]byte,
 
 func (f *fakeTransmitter) Close() error {
 	f.closed = true
-	return nil
+	return f.closeErr
 }
 
 func TestChannelConnectSendsInitializationAPDU(t *testing.T) {
@@ -42,6 +43,55 @@ func TestChannelConnectSendsInitializationAPDU(t *testing.T) {
 	}
 	if want := []byte(connectAPDU); !bytes.Equal(fake.requests[0], want) {
 		t.Fatalf("Connect() request = % X, want % X", fake.requests[0], want)
+	}
+}
+
+func TestOpenChannelUsesRequestedMEPMode(t *testing.T) {
+	ok := []byte{0x90, 0x00}
+	configured := []byte{0x80, 1, 1, 0x90, 1, byte(MEPA1), 0x91, 1, 1, 0x90, 0x00}
+	transport := &fakeTransmitter{responses: [][]byte{configured, ok, ok, ok, ok, ok, ok, ok}}
+	optionCalls := 0
+	channel, err := OpenChannel(func(ctx context.Context, mode MEPMode) (Transmitter, error) {
+		if mode != MEPA1 {
+			t.Fatalf("opener mode = %v, want %v", mode, MEPA1)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("opener context has no deadline")
+		}
+		return transport, nil
+	}, func(cfg *config) {
+		optionCalls++
+		WithMEP(MEPA1, 2, 0)(cfg)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optionCalls != 1 {
+		t.Fatalf("option applied %d times, want once", optionCalls)
+	}
+	if mode, highest, command := channel.PortConfiguration(); mode != MEPA1 || highest != 1 || command != 0 {
+		t.Fatalf("PortConfiguration() = (%v, %d, %d), want (%v, 1, 0)", mode, highest, command, MEPA1)
+	}
+	if err := channel.Disconnect(); err != nil || !transport.closed {
+		t.Fatalf("Disconnect() = %v, transport closed = %t", err, transport.closed)
+	}
+}
+
+func TestOpenChannelClosesTransportOnInitializationFailure(t *testing.T) {
+	initErr := errors.New("initialize card")
+	closeErr := errors.New("close card")
+	transport := &fakeTransmitter{
+		transmit: func(context.Context, []byte) ([]byte, error) { return nil, initErr },
+		closeErr: closeErr,
+	}
+	channel, err := OpenChannel(func(_ context.Context, mode MEPMode) (Transmitter, error) {
+		if mode != SEP {
+			t.Fatalf("opener mode = %v, want %v", mode, SEP)
+		}
+		return transport, nil
+	})
+	if channel != nil || !transport.closed || !errors.Is(err, initErr) || !errors.Is(err, closeErr) {
+		t.Fatalf("OpenChannel() = (%v, %v), transport closed = %t", channel, err, transport.closed)
 	}
 }
 

@@ -19,11 +19,10 @@ var _ driver.SmartCardChannel = (*Reader)(nil)
 // Reader is a PC/SC smart card channel. Create one with New or
 // NewWithReader. It is not safe for concurrent use.
 type Reader struct {
-	reader    string
-	channel   *iso7816.Channel
-	options   []iso7816.Option
-	connected bool
-	closed    bool
+	reader  string
+	channel *iso7816.Channel
+	options []iso7816.Option
+	closed  bool
 }
 
 // New creates a CCID channel. Options configure its ISO 7816 operations.
@@ -58,7 +57,7 @@ func (c *Reader) SetReader(reader string) error {
 	if c.closed {
 		return errors.New("ccid reader is closed")
 	}
-	if c.connected {
+	if c.channel != nil {
 		return errors.New("ccid reader is connected")
 	}
 	c.reader = reader
@@ -69,24 +68,24 @@ func (c *Reader) Connect() error {
 	if c.closed {
 		return errors.New("ccid reader is closed")
 	}
-	if c.connected {
+	if c.channel != nil {
 		return nil
 	}
 	if c.reader == "" {
 		return errors.New("ccid reader is required")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
-	defer cancel()
-	channel, err := openChannel(ctx, c.reader, c.options)
+	channel, err := iso7816.OpenChannel(func(ctx context.Context, mode iso7816.MEPMode) (iso7816.Transmitter, error) {
+		if mode == iso7816.SEP {
+			return wwanccid.Open(ctx, c.reader)
+		}
+		// Port selection and LSI negotiation affect the entire card.
+		return wwanccid.OpenExclusive(ctx, c.reader)
+	}, c.options...)
 	if err != nil {
-		return fmt.Errorf("open CCID reader %q: %w", c.reader, err)
-	}
-	if err := channel.Connect(); err != nil {
-		return errors.Join(err, channel.Disconnect())
+		return fmt.Errorf("connect CCID reader %q: %w", c.reader, err)
 	}
 	c.channel = channel
-	c.connected = true
 	return nil
 }
 
@@ -95,11 +94,12 @@ func (c *Reader) Disconnect() error {
 		return nil
 	}
 	c.closed = true
-	c.connected = false
-	if c.channel == nil {
+	channel := c.channel
+	c.channel = nil
+	if channel == nil {
 		return nil
 	}
-	return c.channel.Disconnect()
+	return channel.Disconnect()
 }
 
 func (c *Reader) Transmit(command []byte) ([]byte, error) {
@@ -136,7 +136,7 @@ func (c *Reader) smartCardChannel() (*iso7816.Channel, error) {
 	return c.channel, nil
 }
 
-// PortConfiguration reports the MEP configuration negotiated at connection time.
+// PortConfiguration reports the MEP configuration of the active connection.
 func (c *Reader) PortConfiguration() (iso7816.MEPMode, byte, byte) {
 	if c.channel == nil {
 		return iso7816.SEP, 0, 0
