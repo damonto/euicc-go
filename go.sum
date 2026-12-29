@@ -1,5 +1,5 @@
-github.com/damonto/wwan-go v0.2.0 h1:mJ1AA6ObXCIQ3Dnns7ALq60FMpii+9dM+etByjRio/4=
-github.com/damonto/wwan-go v0.2.0/go.mod h1:SSCcR5taICO7ce3Uqz2VyZDx66UTchy0YO8NQZiNeiE=
+github.com/damonto/wwan-go v0.1.1-0.20261229083438-1eeda39f2134 h1:BtFnQygYCWfXprMB59rRYnAMwCbbMhMFqrypN1Xniz0=
+github.com/damonto/wwan-go v0.1.1-0.20261229083438-1eeda39f2134/go.mod h1:SSCcR5taICO7ce3Uqz2VyZDx66UTchy0YO8NQZiNeiE=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/telesma-app/pcsc v0.10.2 h1:WXu73RvySEU1XF6SPey1BmCqy2ArioviSE5d/IUWBRk=
