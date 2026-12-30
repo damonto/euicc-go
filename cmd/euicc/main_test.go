@@ -23,7 +23,7 @@ func TestNonInteractiveInvocation(t *testing.T) {
 		{"no arguments", nil, 2, "euicc --help"},
 		{"v3 TUI", []string{"--rsp-version", "v3"}, 2, "interactive terminal"},
 		{"invalid version", []string{"--rsp-version=auto"}, 2, "v2 or v3"},
-		{"help", []string{"--help"}, 0, ""},
+		{"help", []string{"--help"}, 0, "Usage:"},
 		{"missing subcommand", []string{"--device", "reader"}, 2, "a command is required"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

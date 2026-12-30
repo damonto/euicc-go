@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -51,7 +52,11 @@ func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
 	if !errors.Is(err, lpa.ErrNotificationPending) || card.activation != "LPA:1$dp.example$SECRET-ID" || card.confirmation != "secret-operator-code" {
 		t.Fatalf("download arguments or receipt error: %v", err)
 	}
-	if !strings.Contains(out.String(), "Installed profile 01") || !strings.Contains(diag.String(), "notification send") || !strings.Contains(diag.String(), "Travel from Carrier") {
+	var result app.InstallResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Installed || result.ISDPAID != "01" || !result.NotificationPending {
+		t.Fatalf("installation result %q", out.String())
+	}
+	if !strings.Contains(diag.String(), "notification send") || !strings.Contains(diag.String(), "Travel from Carrier") {
 		t.Fatalf("output %q, diagnostics %q", out.String(), diag.String())
 	}
 	if !strings.Contains(diag.String(), `Provider message ("en"): "Carrier terms\nconfirm"`) {
@@ -86,9 +91,13 @@ func TestDownloadConsent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = c.execute(t.Context(), &workflowCard{strong: tc.strong}, strings.NewReader(tc.input), io.Discard, io.Discard)
+			var out bytes.Buffer
+			err = c.execute(t.Context(), &workflowCard{strong: tc.strong}, strings.NewReader(tc.input), &out, io.Discard)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.want != lpa.ErrNotificationPending && out.Len() != 0 {
+				t.Fatalf("unexpected result after failed consent: %q", &out)
 			}
 		})
 	}
@@ -127,14 +136,19 @@ func TestFollowNestedDiscoveryEvent(t *testing.T) {
 	}
 	var out bytes.Buffer
 	card := &workflowCard{}
-	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || card.event.SourceOID != "1.2.3" || card.event.EventType != 2 || !strings.Contains(out.String(), "next.example.com") {
+	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || card.event.SourceOID != "1.2.3" || card.event.EventType != 2 {
 		t.Fatalf("discovery event: %q %v", out.String(), err)
+	}
+	var events []sgp22.EventEntry
+	if err := json.Unmarshal(out.Bytes(), &events); err != nil || len(events) != 1 || events[0].Address != "next.example.com" || events[0].EventID != "next" {
+		t.Fatalf("nested events: %s", out.String())
 	}
 }
 
 type changingCard struct {
 	app.Session
 	attempts []string
+	cancel   context.CancelFunc
 }
 
 func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferOptions) (string, error) {
@@ -145,23 +159,124 @@ func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferO
 	if opts.TargetTAC != "12345678" || opts.Confirm == nil {
 		return "", errors.New("missing transfer options")
 	}
+	if c.cancel != nil {
+		c.cancel()
+	}
 	return "LPA:1$download.example$ORDER", nil
 }
 
-func TestTransferReportsPerProfileOutcome(t *testing.T) {
-	args := []string{"--rsp-version", "v3", "--identity", "11112222", "profile", "transfer", "--target-tac", "12345678", "0123456789012345678", "0123456789012345679"}
-	cmd, err := Parse(args)
+func testTransferCommand(t *testing.T) Command {
+	t.Helper()
+	cmd, err := Parse([]string{
+		"--rsp-version", "v3", "--identity", "11112222", "profile", "transfer", "--target-tac", "12345678",
+		"0123456789012345678", "0123456789012345679", "0123456789012345680",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cmd
+}
+
+func TestTransferReportsPerProfileOutcome(t *testing.T) {
+	cmd := testTransferCommand(t)
 	card := new(changingCard)
 	var out, diag bytes.Buffer
-	err = cmd.execute(t.Context(), card, strings.NewReader(""), &out, &diag)
-	if !errors.Is(err, lpa.ErrRejected) || len(card.attempts) != 2 || out.String() != "0123456789012345679 LPA:1$download.example$ORDER\n" {
+	err := cmd.execute(t.Context(), card, strings.NewReader(""), &out, &diag)
+	if !errors.Is(err, lpa.ErrRejected) || len(card.attempts) != 3 {
 		t.Fatalf("attempts %v output %q err %v", card.attempts, out.String(), err)
+	}
+	var results []transferResult
+	if err := json.Unmarshal(out.Bytes(), &results); err != nil || len(results) != 2 {
+		t.Fatalf("transfer result %q: %v", out.String(), err)
+	}
+	for index, result := range results {
+		if result.ICCID != card.attempts[index+1] || result.ActivationCode != "LPA:1$download.example$ORDER" {
+			t.Fatalf("unexpected transfer result: %+v", result)
+		}
 	}
 	if strings.Contains(diag.String(), "$ORDER") {
 		t.Fatalf("diagnostics leaked activation code: %s", diag.String())
+	}
+}
+
+func TestTransferFinishesArrayOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	card := &changingCard{cancel: cancel}
+	cmd := testTransferCommand(t)
+	var out bytes.Buffer
+	err := cmd.execute(ctx, card, strings.NewReader(""), &out, io.Discard)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, lpa.ErrRejected) || len(card.attempts) != 2 {
+		t.Fatalf("attempted %v, error %v", card.attempts, err)
+	}
+	var entries []transferResult
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil || len(entries) != 1 || entries[0].ICCID != cmd.transferIDs[1] || entries[0].ActivationCode == "" {
+		t.Fatalf("incomplete transfer result: %s", out.String())
+	}
+}
+
+func TestTransferStopsOnBrokenPipe(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	go func() {
+		var first [1]byte
+		reader.Read(first[:])
+		reader.CloseWithError(io.ErrClosedPipe)
+	}()
+	card := new(changingCard)
+	cmd := testTransferCommand(t)
+	err := cmd.execute(t.Context(), card, strings.NewReader(""), writer, io.Discard)
+	if !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, lpa.ErrRejected) || len(card.attempts) != 2 {
+		t.Fatalf("attempted %v, error %v", card.attempts, err)
+	}
+}
+
+type partialRPMCard struct {
+	app.Session
+	results []lpa.RPMResult
+	err     error
+}
+
+func (card partialRPMCard) RunRPM(context.Context, string, lpa.RPMOptions) ([]lpa.RPMResult, error) {
+	return card.results, card.err
+}
+
+func TestPartialRPMReport(t *testing.T) {
+	const iccid = "0123456789012345678"
+	id, err := sgp22.NewICCID(iccid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("command failed")
+	card := partialRPMCard{err: failure, results: []lpa.RPMResult{{
+		Commands: []lpa.RPMCommand{{Action: "list"}, {Action: "disable", ICCID: iccid}, {Action: "list"}},
+		Outcomes: []lpa.RPMOutcome{
+			{Action: "list", Profiles: []*sgp22.ProfileInfo{{ICCID: id}}},
+			{Action: "disable", ICCID: iccid, Code: 2},
+		},
+	}}}
+	var out bytes.Buffer
+	cmd := Command{name: "rpm run"}
+	if err := cmd.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	var report struct {
+		RPM []rpmPackage `json:"rpm"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.RPM) != 1 || report.RPM[0].CommandCount != 3 || len(report.RPM[0].Outcomes) != 2 {
+		t.Fatalf("partial RPM report: %s", out.String())
+	}
+	list, disable := report.RPM[0].Outcomes[0], report.RPM[0].Outcomes[1]
+	if list.Action != "list" || len(list.ProfileICCIDs) != 1 || list.ProfileICCIDs[0] != iccid || disable.Action != "disable" || disable.ICCID != iccid || disable.Code != 2 {
+		t.Fatalf("RPM outcomes: %s", out.String())
+	}
+	reader, writer := io.Pipe()
+	reader.CloseWithError(io.ErrClosedPipe)
+	defer writer.Close()
+	err = cmd.execute(t.Context(), card, strings.NewReader(""), writer, io.Discard)
+	if !errors.Is(err, failure) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("lost command or output error: %v", err)
 	}
 }
 

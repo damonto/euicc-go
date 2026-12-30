@@ -16,7 +16,7 @@ discovery, RPM, profile transfer and recovery require v3.
 ```sh
 euicc device list
 euicc --device "your reader name" card info
-euicc --driver qmi --device /dev/cdc-wdm0 --slot 1 profile list --json
+euicc --driver qmi --device /dev/cdc-wdm0 --slot 1 profile list
 euicc --device "your reader name" profile show "$ICCID"
 euicc --device "your reader name" profile enable "$ICCID"
 euicc --help
@@ -25,17 +25,18 @@ euicc --help
 Use a full ICCID for profile commands. Device selection accepts a PC/SC reader
 name or QMI port. Set both driver and device for a direct connection. A complete
 scan with a single matching candidate selects it automatically. QMI defaults to
-slot 1. Queries support JSON output. Diagnostics and prompts go to stderr.
+slot 1. A successful CLI subcommand writes one JSON result to stdout. Empty lists return
+`[]`, and successful actions with no result fields return `{}`.
+Help, prompts, progress and diagnostics go to stderr.
 Exit codes are 0 for success, 1 for an operation failure, and 2 for usage or
 device selection errors.
 
 `card info` reports the configured SM-DP+ and SM-DS addresses, card versions,
 memory, capabilities, CI key identifiers and certification data the card supplies.
 `profile show ICCID` includes operator identifiers, policy rules, notification
-settings, icons and vendor extensions when present. Use `--json` on either
-command to consume these fields in a script. If one card query fails, `card info`
-still outputs the successful reads, includes `read_errors` in JSON, and exits
-with status 1.
+settings, icons and vendor extensions when present. If one card query fails,
+`card info` returns the fields it could read, includes `read_errors` in the
+result, and exits with status 1.
 
 ## Interactive management
 
@@ -72,12 +73,12 @@ the subcommand when multiple devices are present.
 euicc --identity "$TAC" profile download --default
 euicc --identity "$TAC" profile download --smdp "$HOST" --activation-code "$MATCHING_ID"
 euicc --identity "$TAC" profile download --activation-code "$LPA_CODE" --confirmation-code "$CONFIRMATION_CODE"
-euicc --identity "$TAC" discovery list --json
+euicc --identity "$TAC" discovery list
 euicc --identity "$TAC" discovery process "$HOST" "$EVENT_ID"
-euicc --rsp-version v3 --identity "$TAC" discovery list --json
+euicc --rsp-version v3 --identity "$TAC" discovery list
 euicc --rsp-version v3 --identity "$TAC" discovery process "$HOST" "$EVENT_ID" "$SOURCE_OID" "$EVENT_TYPE"
 euicc --rsp-version v3 --identity "$TAC" profile recover "$DELETED_ICCID"
-euicc notification list --json
+euicc notification list
 euicc notification send
 ```
 
@@ -99,7 +100,8 @@ Review the profile name, provider and ICCID, then enter `y` to install or
 In scripts, `--yes` accepts ordinary installation and profile-switch consent. Strong installation consent requires a repeated confirmation in an interactive terminal. For deletion the CLI prompts for consent and the full ICCID. Discovery defaults to the root SM-DS on the selected card; selecting a
 discovery event may return more events or start installation.
 
-An installed profile may still have a pending delivery notification. Use
+The installation result includes `installed`, `notification_pending` and, when
+available, `isdp_aid`. An installed profile may still have a pending delivery notification. Use
 `notification send` on the same card to retry the queue. The TUI offers the same
 action on the installation result page.
 
@@ -137,8 +139,9 @@ RPM displays the command list before sending the package to the card. Use
 SM-DS event can also open an RPM confirmation.
 
 For device change, supply the destination EID and TAC when the profile requires
-them. The CLI accepts multiple source ICCIDs and reports the activation code
-for each successful transfer on stdout. For the TUI, select the source profile
+them. The CLI writes each successful transfer's `iccid` and `activation_code` to
+a JSON array before starting the next transfer. If a transfer fails or you cancel
+the batch, the array includes the completed transfers. For the TUI, select the source profile
 and press `t`. If notification delivery fails after deletion, repeat the transfer command with the original ICCID or press `t` from the profile list. The tool resumes delivery using its private handoff record. Enter the returned code on the destination device. The old
 device stores recovery records in `$XDG_STATE_HOME/euicc/recovery` (default
 `~/.local/state/euicc/recovery`). Use `profile recover` or the TUI's `v` action

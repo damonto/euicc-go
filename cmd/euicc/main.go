@@ -23,7 +23,7 @@ func run(args []string, stdin, stdout *os.File, stderr io.Writer) int {
 	backend := app.Hardware{}
 	cmd, err := cli.Parse(args)
 	if err != nil {
-		return cli.Usage(err, stdout, stderr)
+		return cli.Usage(err, stderr, stderr)
 	}
 	version, interactive := cmd.InteractiveVersion()
 	if !interactive {

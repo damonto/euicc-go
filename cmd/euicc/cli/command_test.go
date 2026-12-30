@@ -31,11 +31,11 @@ func TestInteractiveVersion(t *testing.T) {
 }
 
 func TestValidCommand(t *testing.T) {
-	c, err := Parse([]string{"--driver", "qmi", "--device", "/dev/cdc-wdm0", "--slot", "2", "profile", "show", "8944476500001224158", "--json"})
+	c, err := Parse([]string{"--driver", "qmi", "--device", "/dev/cdc-wdm0", "--slot", "2", "profile", "show", "8944476500001224158"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.driver != "qmi" || c.slot != 2 || !c.json || c.iccid != "8944476500001224158" {
+	if c.driver != "qmi" || c.slot != 2 || c.iccid != "8944476500001224158" {
 		t.Fatalf("unexpected command: %+v", c)
 	}
 	c, err = Parse([]string{"profile", "rename", "8944476500001224158", "--json"})
@@ -64,7 +64,10 @@ func TestInvalidUsage(t *testing.T) {
 		{"--device", "/dev/cdc-wdm0"}, {"unknown", "command"}, {"profile", "list", "extra"},
 		{"--slot", "0", "card", "info"}, {"--device=", "profile", "list"}, {"--driver", "at", "profile", "list"},
 		{"profile", "show", "12345"}, {"profile", "enable", "894447650000122415a"},
-		{"--json", "profile", "disable", "8944476500001224158"},
+		{"--json", "profile", "list"}, {"profile", "list", "--json"},
+		{"profile", "show", "8944476500001224158", "--json"},
+		{"--identity", "12345678", "discovery", "list", "--json"},
+		{"--identity", "12345678", "discovery", "list", "root.example", "--json"},
 	} {
 		if _, err := Parse(args); err == nil {
 			t.Errorf("Parse(%q) succeeded", args)

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -13,17 +12,16 @@ import (
 	"io"
 	"os"
 	"strings"
-	"text/tabwriter"
 	"unicode"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
 )
 
-// Usage prints help or a parse error and returns the corresponding exit code.
-func Usage(err error, stdout, stderr io.Writer) int {
+// Usage writes requested help to helpOut or a parse error to stderr.
+func Usage(err error, helpOut, stderr io.Writer) int {
 	if errors.Is(err, flag.ErrHelp) {
-		if _, err := io.WriteString(stdout, help); err != nil {
+		if _, err := io.WriteString(helpOut, help); err != nil {
 			fmt.Fprintf(stderr, "euicc: %v\n", err)
 			return 1
 		}
@@ -37,7 +35,7 @@ func Usage(err error, stdout, stderr io.Writer) int {
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, backend app.Backend) int {
 	cmd, err := Parse(args)
 	if err != nil {
-		return Usage(err, stdout, stderr)
+		return Usage(err, stderr, stderr)
 	}
 	return cmd.Run(ctx, stdin, stdout, stderr, backend)
 }
@@ -45,7 +43,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // Run executes a parsed CLI command without entering the terminal UI.
 func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, backend app.Backend) int {
 	if cmd.name == "" {
-		return Usage(errors.New("a command is required"), stdout, stderr)
+		return Usage(errors.New("a command is required"), stderr, stderr)
 	}
 
 	var devices []app.Device
@@ -58,7 +56,8 @@ func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 		return 1
 	}
 	if cmd.name == "device list" {
-		err = errors.Join(cmd.printDevices(ctx, backend, stdout, devices), discoveryErr)
+		entries, previewErr := listResult(cmd.deviceEntries(ctx, backend, devices))
+		err = writeResult(stdout, entries, errors.Join(previewErr, discoveryErr))
 	} else {
 		target, errResolve := app.Resolve(devices, discoveryErr, cmd.driver, cmd.device, cmd.slot)
 		if errResolve == nil {
@@ -131,11 +130,11 @@ type deviceEntry struct {
 	PreviewError   string              `json:"preview_error,omitempty"`
 }
 
-func (cmd Command) printDevices(ctx context.Context, backend app.Backend, out io.Writer, devices []app.Device) error {
+func (cmd Command) deviceEntries(ctx context.Context, backend app.Backend, devices []app.Device) ([]deviceEntry, error) {
 	entries := make([]deviceEntry, 0, len(devices))
 	for _, d := range devices {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		active, err := backend.PreviewProfiles(ctx, app.Target{Device: d, Version: cmd.version})
 		entry := deviceEntry{Device: d, ActiveProfiles: active}
@@ -147,161 +146,101 @@ func (cmd Command) printDevices(ctx context.Context, backend app.Backend, out io
 		entries = append(entries, entry)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if cmd.json {
-		return json.NewEncoder(out).Encode(entries)
-	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "DRIVER\tDEVICE\tACTIVE PROFILE")
-	for _, entry := range entries {
-		var summaries []string
-		for _, p := range entry.ActiveProfiles {
-			summaries = append(summaries, cell(p.Summary()))
-		}
-		if entry.PreviewError != "" {
-			summaries = append(summaries, "Unavailable: "+cell(entry.PreviewError))
-		}
-		if len(summaries) == 0 {
-			summaries = append(summaries, "No active profile")
-		}
-		label := cell(entry.DisplayName())
-		if entry.DisplayName() != entry.Device.Device {
-			label += " (" + cell(entry.Device.Device) + ")"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", cell(entry.Driver), label, strings.Join(summaries, " / "))
-	}
-	return tw.Flush()
+	return entries, nil
 }
 
 func (c Command) execute(ctx context.Context, card app.Session, stdin io.Reader, out, diag io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.name == "profile transfer" {
+		return c.transfer(ctx, card, stdin, out, diag)
+	}
+	value, err := c.cardResult(ctx, card, stdin, diag)
+	return writeResult(out, value, err)
+}
+
+func writeResult(out io.Writer, value any, err error) error {
+	if value == nil {
+		if err != nil {
+			return err
+		}
+		value = struct{}{}
+	}
+	return errors.Join(err, json.NewEncoder(out).Encode(value))
+}
+
+func (c Command) cardResult(ctx context.Context, card app.Session, stdin io.Reader, diag io.Writer) (any, error) {
 	switch c.name {
 	case "card info":
 		info, err := card.CardInfo()
 		if err != nil && len(info.ReadErrors) == 0 {
-			return err
+			return nil, err
 		}
-		if c.json {
-			return errors.Join(err, json.NewEncoder(out).Encode(info))
-		}
-		return errors.Join(err, printFields(out, app.CardFields(info)))
+		return info, err
 	case "card set-default", "card clear-default":
-		return card.SetDefaultDPAddress(c.server, c.allowedCI)
+		return nil, card.SetDefaultDPAddress(c.server, c.allowedCI)
 	case "card reset":
-		p := newPrompts(ctx, stdin, diag)
-		var operations []string
-		if c.reset.DeleteOperationalProfiles {
-			operations = append(operations, "delete operational profiles")
-		}
-		if c.reset.DeleteFieldLoadedTestProfiles {
-			operations = append(operations, "delete field-loaded test profiles")
-		}
-		if c.reset.ResetDefaultSMDPAddress {
-			operations = append(operations, "restore the default SM-DP+ address")
-		}
-		if err := p.confirm(ctx, "Reset card to "+strings.Join(operations, ", ")+"?"); err != nil {
-			return err
-		}
-		id, err := card.EID()
-		if err != nil {
-			return err
-		}
-		answer, err := p.line(ctx, "Type the card EID "+id+" to confirm: ", false)
-		if err != nil {
-			return err
-		}
-		if id == "" || answer != id {
-			return lpa.ErrRejected
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return card.MemoryReset(c.reset)
+		return nil, c.resetCard(ctx, card, newPrompts(ctx, stdin, diag))
 	case "profile list":
-		profiles, err := card.Profiles()
-		if err != nil {
-			return err
-		}
-		if c.json {
-			if profiles == nil {
-				profiles = []app.Profile{}
-			}
-			return json.NewEncoder(out).Encode(profiles)
-		}
-		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ICCID\tSTATE\tPORT\tNAME\tPROVIDER")
-		for _, p := range profiles {
-			port := ""
-			if p.Port != nil {
-				port = fmt.Sprint(*p.Port)
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.ICCID, p.State, port, cell(cmp.Or(p.Nickname, p.Name)), cell(p.Provider))
-		}
-		return tw.Flush()
+		return listResult(card.Profiles())
 	case "profile show":
-		p, err := card.Profile(c.iccid)
+		profile, err := card.Profile(c.iccid)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if c.json {
-			return json.NewEncoder(out).Encode(p)
-		}
-		return printFields(out, app.ProfileFields(p))
+		return profile, nil
 	case "profile enable", "profile disable":
 		if !c.yes {
 			p := newPrompts(ctx, stdin, diag)
 			if err := p.confirm(ctx, c.name+" "+c.iccid+"? This may change network connectivity."); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		port, err := card.Switch(ctx, c.iccid, c.name == "profile enable")
-		if err == nil && port != nil {
-			_, err = fmt.Fprintf(out, "eSIM port %d\n", *port)
-		}
-		return err
-	case "profile rename":
-		return card.Rename(c.iccid, c.nickname)
-	case "profile delete":
-		return c.deleteProfile(ctx, card, stdin, diag)
-	case "notification list":
-		return c.listNotifications(card, out)
-	case "profile transfer":
-		return c.transfer(ctx, card, stdin, out, diag)
-	case "rpm run", "profile update":
-		return c.runRPM(ctx, card, stdin, out, diag)
-	case "notification send":
-		return card.SendNotifications(ctx)
-	case "discovery list":
-		entries, err := card.DiscoverEvents(ctx, c.server, c.info)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return printEvents(out, entries, c.json, c.version)
+		return struct {
+			Port *byte `json:"esim_port,omitempty"`
+		}{Port: port}, nil
+	case "profile rename":
+		return nil, card.Rename(c.iccid, c.nickname)
+	case "profile delete":
+		return nil, c.deleteProfile(ctx, card, stdin, diag)
+	case "notification list":
+		return listResult(card.Notifications())
+	case "rpm run", "profile update":
+		result, err := c.runRPM(ctx, card, newPrompts(ctx, stdin, diag))
+		return installReport(diag, result, err)
+	case "notification send":
+		return nil, card.SendNotifications(ctx)
+	case "discovery list":
+		return listResult(card.DiscoverEvents(ctx, c.server, c.info))
 	case "profile download":
-		return c.download(ctx, card, stdin, out, diag)
+		result, err := c.download(ctx, card, newPrompts(ctx, stdin, diag))
+		return installReport(diag, result, err)
 	case "profile recover":
 		prompts := newPrompts(ctx, stdin, diag)
 		opts := c.installOptions(prompts)
-		opts.GetConfirmationCode = func(ctx context.Context) (string, error) {
-			return prompts.line(ctx, "Operator confirmation code: ", true)
-		}
+		opts.GetConfirmationCode = prompts.confirmationCode
 		result, err := card.Recover(ctx, c.iccid, opts, lpa.RPMOptions{Confirm: prompts.confirmRPM})
-		return reportInstall(out, diag, result, err)
+		return installReport(diag, result, err)
 	case "discovery process":
-		return c.processEvent(ctx, card, stdin, out, diag)
+		return c.processEvent(ctx, card, stdin, diag)
 	default:
-		return fmt.Errorf("unknown card operation %q", c.name)
+		return nil, fmt.Errorf("unknown card operation %q", c.name)
 	}
 }
 
-func printFields(out io.Writer, fields []app.InfoField) error {
-	for _, field := range fields {
-		if _, err := fmt.Fprintf(out, "%s: %s\n", cell(field.Label), cell(field.Value)); err != nil {
-			return err
-		}
+func listResult[T any](items []T, err error) (any, error) {
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if items == nil {
+		items = []T{}
+	}
+	return items, nil
 }

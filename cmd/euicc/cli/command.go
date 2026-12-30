@@ -17,13 +17,13 @@ import (
 
 const help = `Usage:
   euicc [--rsp-version v2|v3]                   Open the terminal UI
-  euicc device list [--json]
-  euicc [options] card info [--json]
+  euicc device list
+  euicc [options] card info
   euicc [options] card set-default [--ci-key-id HEX] HOST
   euicc [options] card clear-default
   euicc [options] card reset [--operational] [--test-profiles] [--default-address]
-  euicc [options] profile list [--json]
-  euicc [options] profile show ICCID [--json]
+  euicc [options] profile list
+  euicc [options] profile show ICCID
   euicc [options] profile enable ICCID
   euicc [options] profile disable ICCID
   euicc [options] profile update ICCID
@@ -35,10 +35,12 @@ const help = `Usage:
   euicc [options] profile download --default [--confirmation-code CODE]
   euicc [options] profile download --smdp HOST [--activation-code MATCHING_ID] [--confirmation-code CODE]
   euicc [options] profile download --activation-code FULL_LPA_CODE [--confirmation-code CODE]
-  euicc [options] notification list [--json]
+  euicc [options] notification list
   euicc [options] notification send
-  euicc [options] discovery list [HOST] [--json]
+  euicc [options] discovery list [HOST]
   euicc [options] discovery process HOST EVENT_ID [SOURCE_OID EVENT_TYPE]
+
+Subcommands write JSON results to stdout.
 
 Options:
   --device DEVICE      PC/SC reader name or QMI control port path
@@ -53,7 +55,6 @@ Options:
   --test-ci FILE       Use the specified SGP.26 test CI certificate (DER or PEM) for RSP TLS
   --test-mode          Indicate Device Test Mode for v3 authentication or test profile reset
   --yes                Confirm an ordinary install, enable or disable request
-  --json               Write query results as JSON
   -h, --help           Show this help
 `
 
@@ -64,7 +65,6 @@ type Command struct {
 	driver, device, testCI           string
 	slot, port                       int
 	mep                              string
-	json                             bool
 	iccid                            string
 	transferIDs                      []string
 	targetEID, targetTAC             string
@@ -95,7 +95,6 @@ func Parse(args []string) (Command, error) {
 	flags.IntVar(&c.port, "port", -1, "eSIM profile port")
 	flags.StringVar(&c.mep, "mep", "", "eSIM MEP mode")
 	flags.IntVar(&c.slot, "slot", 0, "slot")
-	flags.BoolVar(&c.json, "json", false, "json")
 	flags.Func("rsp-version", "RSP authentication version", func(value string) error {
 		switch value {
 		case "v2":
@@ -148,13 +147,9 @@ func Parse(args []string) (Command, error) {
 	c.name = args[0] + " " + args[1]
 	params := args[2:]
 	var arity int
-	var query bool
 	switch c.name {
-	case "card info", "device list", "profile list", "notification list", "discovery list":
-		query = true
-	case "profile show":
-		query, arity = true, 1
-	case "profile enable", "profile disable", "profile delete", "profile recover", "profile update":
+	case "card info", "device list", "profile list", "notification list", "notification send", "card clear-default":
+	case "profile show", "profile enable", "profile disable", "profile delete", "profile recover", "profile update":
 		arity = 1
 	case "profile transfer":
 		fs := flag.NewFlagSet("profile transfer", flag.ContinueOnError)
@@ -219,7 +214,14 @@ func Parse(args []string) (Command, error) {
 		}
 		c.server = fs.Arg(0)
 		params = nil
-	case "notification send", "card clear-default":
+	case "discovery list":
+		if len(params) > 0 {
+			if strings.HasPrefix(params[0], "-") {
+				return c, fmt.Errorf("unexpected option %q", params[0])
+			}
+			c.server = params[0]
+			arity = 1
+		}
 	case "discovery process":
 		arity = 2
 		if c.version == lpa.V3 {
@@ -233,17 +235,6 @@ func Parse(args []string) (Command, error) {
 		return c, fmt.Errorf("unknown command %q", c.name)
 	}
 
-	if query && len(params) != 0 && params[len(params)-1] == "--json" {
-		c.json = true
-		params = params[:len(params)-1]
-	}
-	if c.name == "discovery list" && len(params) == 1 {
-		c.server = params[0]
-		arity = 1
-	}
-	if c.json && !query {
-		return c, errors.New("--json is supported for queries only")
-	}
 	if len(params) != arity {
 		return c, fmt.Errorf("%s expects %d positional arguments", c.name, arity)
 	}

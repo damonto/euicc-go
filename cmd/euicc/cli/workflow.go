@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
@@ -67,6 +66,41 @@ func (p *prompts) confirm(ctx context.Context, label string) error {
 	}
 }
 
+func (p *prompts) confirmationCode(ctx context.Context) (string, error) {
+	return p.line(ctx, "Operator confirmation code: ", true)
+}
+
+func (c Command) resetCard(ctx context.Context, card app.Session, p *prompts) error {
+	var operations []string
+	if c.reset.DeleteOperationalProfiles {
+		operations = append(operations, "delete operational profiles")
+	}
+	if c.reset.DeleteFieldLoadedTestProfiles {
+		operations = append(operations, "delete field-loaded test profiles")
+	}
+	if c.reset.ResetDefaultSMDPAddress {
+		operations = append(operations, "restore the default SM-DP+ address")
+	}
+	if err := p.confirm(ctx, "Reset card to "+strings.Join(operations, ", ")+"?"); err != nil {
+		return err
+	}
+	id, err := card.EID()
+	if err != nil {
+		return err
+	}
+	answer, err := p.line(ctx, "Type the card EID "+id+" to confirm: ", false)
+	if err != nil {
+		return err
+	}
+	if id == "" || answer != id {
+		return lpa.ErrRejected
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return card.MemoryReset(c.reset)
+}
+
 func (c Command) deleteProfile(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
 	if err := p.confirm(ctx, "Permanently delete profile "+c.iccid+"?"); err != nil {
@@ -83,25 +117,6 @@ func (c Command) deleteProfile(ctx context.Context, card app.Session, in io.Read
 		return err
 	}
 	return card.Delete(c.iccid)
-}
-
-func (c Command) listNotifications(card app.Session, out io.Writer) error {
-	items, err := card.Notifications()
-	if err != nil {
-		return err
-	}
-	if c.json {
-		if items == nil {
-			items = []app.Notification{}
-		}
-		return json.NewEncoder(out).Encode(items)
-	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQUENCE\tOPERATION\tICCID\tADDRESS")
-	for _, n := range items {
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", n.Sequence, n.Operation, n.ICCID, cell(n.Address))
-	}
-	return tw.Flush()
 }
 
 func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
@@ -137,8 +152,7 @@ func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
 	}
 }
 
-func (c Command) download(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
-	p := newPrompts(ctx, in, diag)
+func (c Command) download(ctx context.Context, card app.Session, p *prompts) (app.InstallResult, error) {
 	opts := c.installOptions(p)
 	opts.GetConfirmationCode = func(context.Context) (string, error) {
 		if c.confirmationCode == "" {
@@ -146,25 +160,21 @@ func (c Command) download(ctx context.Context, card app.Session, in io.Reader, o
 		}
 		return c.confirmationCode, nil
 	}
-	result, err := card.Download(ctx, c.activationCode, opts, lpa.RPMOptions{Confirm: p.confirmRPM})
-	return reportInstall(out, diag, result, err)
+	return card.Download(ctx, c.activationCode, opts, lpa.RPMOptions{Confirm: p.confirmRPM})
 }
 
-func (c Command) processEvent(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
+func (c Command) processEvent(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) (any, error) {
 	p := newPrompts(ctx, in, diag)
 	opts := c.installOptions(p)
-	opts.GetConfirmationCode = func(ctx context.Context) (string, error) {
-		return p.line(ctx, "Operator confirmation code: ", true)
-	}
+	opts.GetConfirmationCode = p.confirmationCode
 	entries, result, err := card.ProcessEvent(ctx, sgp22.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts, lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM})
 	if err == nil && entries != nil {
-		return printEvents(out, entries, false, c.version)
+		return entries, nil
 	}
-	return reportInstall(out, diag, result, err)
+	return installReport(diag, result, err)
 }
 
-func (c Command) runRPM(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
-	p := newPrompts(ctx, in, diag)
+func (c Command) runRPM(ctx context.Context, card app.Session, p *prompts) (app.InstallResult, error) {
 	opts := lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM}
 	var results []lpa.RPMResult
 	var err error
@@ -173,7 +183,7 @@ func (c Command) runRPM(ctx context.Context, card app.Session, in io.Reader, out
 	} else {
 		results, err = card.RunRPM(ctx, c.activationCode, opts)
 	}
-	return reportInstall(out, diag, app.InstallResult{RPM: results, NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}, err)
+	return app.InstallResult{RPM: results, NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}, err
 }
 
 func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) error {
@@ -194,71 +204,91 @@ func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) err
 	return nil
 }
 
+type transferResult struct {
+	ICCID          string `json:"iccid"`
+	ActivationCode string `json:"activation_code"`
+}
+
+func (p *prompts) confirmTransfer(ctx context.Context, profile *sgp22.ProfileInfo, message *sgp22.LocalisedTextMessage) error {
+	if p.terminal == nil {
+		return fmt.Errorf("device change requires an interactive terminal: %w", lpa.ErrPostponed)
+	}
+	if note := app.ProviderMessage(message); note != "" {
+		fmt.Fprintln(p.out, note)
+	}
+	if err := p.confirm(ctx, "Transfer "+cell(profile.ProfileName)+" ("+profile.ICCID.String()+") to the new device?"); err != nil {
+		return err
+	}
+	return p.confirm(ctx, "Confirm transfer, including disabling or removing the source profile if required?")
+}
+
 func (c Command) transfer(ctx context.Context, card app.Session, in io.Reader, out, diag io.Writer) error {
 	p := newPrompts(ctx, in, diag)
-	opts := lpa.TransferOptions{Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC, Confirm: func(ctx context.Context, profile *sgp22.ProfileInfo, message *sgp22.LocalisedTextMessage) error {
-		if p.terminal == nil {
-			return fmt.Errorf("device change requires an interactive terminal: %w", lpa.ErrPostponed)
-		}
-		if note := app.ProviderMessage(message); note != "" {
-			fmt.Fprintln(p.out, note)
-		}
-		if err := p.confirm(ctx, "Transfer "+cell(profile.ProfileName)+" ("+profile.ICCID.String()+") to the new device?"); err != nil {
-			return err
-		}
-		return p.confirm(ctx, "Confirm transfer, including disabling or removing the source profile if required?")
-	}, GetConfirmationCode: func(ctx context.Context) (string, error) { return p.line(ctx, "Operator confirmation code: ", true) }}
+	opts := lpa.TransferOptions{
+		Device: c.info, TargetEID: c.targetEID, TargetTAC: c.targetTAC,
+		Confirm: p.confirmTransfer, GetConfirmationCode: p.confirmationCode,
+	}
+	if _, err := io.WriteString(out, "["); err != nil {
+		return err
+	}
+	separator := ""
 	var failures []error
 	for _, id := range c.transferIDs {
-		if ctx.Err() != nil {
-			return errors.Join(append(failures, ctx.Err())...)
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
 		}
 		code, err := card.Transfer(ctx, id, opts)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", id, err))
 			continue
 		}
-		if _, err = fmt.Fprintln(out, id, code); err != nil {
+		entry, err := json.Marshal(transferResult{ICCID: id, ActivationCode: code})
+		if err == nil {
+			_, err = fmt.Fprintf(out, "%s%s", separator, entry)
+		}
+		if err != nil {
 			return errors.Join(append(failures, err)...)
 		}
+		separator = ","
 	}
-	return errors.Join(failures...)
+	_, err := io.WriteString(out, "]\n")
+	return errors.Join(append(failures, err)...)
 }
 
-func reportInstall(out, diag io.Writer, result app.InstallResult, err error) error {
-	for _, line := range app.RPMResultLines(result.RPM) {
-		if _, writeErr := fmt.Fprintln(out, line); writeErr != nil {
-			return errors.Join(err, writeErr)
-		}
-	}
-	if result.Installed {
-		_, writeErr := fmt.Fprintln(out, "Installed profile", result.ISDPAID)
-		err = errors.Join(err, writeErr)
-	}
+type rpmPackage struct {
+	CommandCount int          `json:"command_count"`
+	Outcomes     []rpmOutcome `json:"outcomes"`
+}
+
+type rpmOutcome struct {
+	Action        string   `json:"action"`
+	ICCID         string   `json:"iccid,omitempty"`
+	Code          int      `json:"code"`
+	ProfileICCIDs []string `json:"profile_iccids,omitempty"`
+}
+
+func installReport(diag io.Writer, result app.InstallResult, err error) (any, error) {
 	if result.NotificationPending {
 		fmt.Fprintln(diag, "Notification pending. Retry with euicc notification send using the same device.")
 	}
-	return err
-}
-
-func printEvents(out io.Writer, events []sgp22.EventEntry, asJSON bool, version lpa.Version) error {
-	if asJSON {
-		if events == nil {
-			events = []sgp22.EventEntry{}
+	if err != nil && !result.Installed && !result.NotificationPending && len(result.RPM) == 0 {
+		return nil, err
+	}
+	report := struct {
+		app.InstallResult
+		Packages []rpmPackage `json:"rpm,omitempty"`
+	}{InstallResult: result}
+	for _, pkg := range result.RPM {
+		item := rpmPackage{CommandCount: len(pkg.Commands), Outcomes: make([]rpmOutcome, 0, len(pkg.Outcomes))}
+		for _, outcome := range pkg.Outcomes {
+			entry := rpmOutcome{Action: outcome.Action, ICCID: outcome.ICCID, Code: outcome.Code}
+			for _, profile := range outcome.Profiles {
+				entry.ProfileICCIDs = append(entry.ProfileICCIDs, profile.ICCID.String())
+			}
+			item.Outcomes = append(item.Outcomes, entry)
 		}
-		return json.NewEncoder(out).Encode(events)
+		report.Packages = append(report.Packages, item)
 	}
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	if version == lpa.V2 {
-		fmt.Fprintln(tw, "HOST\tEVENT_ID")
-		for _, event := range events {
-			fmt.Fprintf(tw, "%s\t%s\n", cell(event.Address), cell(event.EventID))
-		}
-		return tw.Flush()
-	}
-	fmt.Fprintln(tw, "HOST\tEVENT_ID\tSOURCE_OID\tEVENT_TYPE")
-	for _, event := range events {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", cell(event.Address), cell(event.EventID), cell(event.SourceOID), event.EventType)
-	}
-	return tw.Flush()
+	return report, err
 }
