@@ -147,8 +147,9 @@ func TestFollowNestedDiscoveryEvent(t *testing.T) {
 
 type changingCard struct {
 	app.Session
-	attempts []string
-	cancel   context.CancelFunc
+	attempts    []string
+	cancel      context.CancelFunc
+	transferErr error
 }
 
 func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferOptions) (string, error) {
@@ -161,6 +162,9 @@ func (c *changingCard) Transfer(_ context.Context, id string, opts lpa.TransferO
 	}
 	if c.cancel != nil {
 		c.cancel()
+	}
+	if c.transferErr != nil {
+		return "", c.transferErr
 	}
 	return "LPA:1$download.example$ORDER", nil
 }
@@ -212,6 +216,21 @@ func TestTransferFinishesArrayOnCancel(t *testing.T) {
 	var entries []transferResult
 	if err := json.Unmarshal(out.Bytes(), &entries); err != nil || len(entries) != 1 || entries[0].ICCID != cmd.transferIDs[1] || entries[0].ActivationCode == "" {
 		t.Fatalf("incomplete transfer result: %s", out.String())
+	}
+}
+
+func TestCanceledTransferReportsCauseOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	card := &changingCard{cancel: cancel, transferErr: errors.Join(lpa.ErrPostponed, context.Canceled)}
+	cmd := testTransferCommand(t)
+	var out bytes.Buffer
+	err := cmd.execute(ctx, card, strings.NewReader(""), &out, io.Discard)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, lpa.ErrPostponed) || !errors.Is(err, lpa.ErrRejected) {
+		t.Fatalf("transfer lost a cause: %v", err)
+	}
+	if strings.Count(err.Error(), context.Canceled.Error()) != 1 || !strings.Contains(err.Error(), cmd.transferIDs[1]) || out.String() != "[]\n" {
+		t.Fatalf("transfer output %q, error %v", out.String(), err)
 	}
 }
 

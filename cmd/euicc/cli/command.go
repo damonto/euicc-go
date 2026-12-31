@@ -295,7 +295,7 @@ func Parse(args []string) (Command, error) {
 		if c.version == lpa.V3 {
 			c.eventSource = params[2]
 			if _, err := x509.ParseOID(c.eventSource); err != nil {
-				return c, fmt.Errorf("invalid discovery source OID: %w", err)
+				return c, fmt.Errorf("discovery source: %w", err)
 			}
 			switch params[3] {
 			case "1":

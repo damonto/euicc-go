@@ -235,7 +235,9 @@ func (c Command) transfer(ctx context.Context, card app.Session, in io.Reader, o
 	var failures []error
 	for _, id := range c.transferIDs {
 		if err := ctx.Err(); err != nil {
-			failures = append(failures, err)
+			if !errors.Is(errors.Join(failures...), err) {
+				failures = append(failures, err)
+			}
 			break
 		}
 		code, err := card.Transfer(ctx, id, opts)
@@ -270,7 +272,7 @@ type rpmOutcome struct {
 
 func installReport(diag io.Writer, result app.InstallResult, err error) (any, error) {
 	if result.NotificationPending {
-		fmt.Fprintln(diag, "Notification pending. Retry with euicc notification send using the same device.")
+		fmt.Fprintln(diag, "Retry with euicc notification send using the same device.")
 	}
 	if err != nil && !result.Installed && !result.NotificationPending && len(result.RPM) == 0 {
 		return nil, err

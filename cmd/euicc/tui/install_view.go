@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -107,16 +108,20 @@ func (m *model) outcomeLines(width int) []string {
 		return m.transferCodeLines(width)
 	}
 	var lines []string
+	var titleCause error
 	title, role := "Installation result", "title"
 	if !f.outcome.Installed && (f.rpm || len(f.outcome.RPM) > 0) && f.failure == nil {
 		title = fmt.Sprintf("Received %d signed RPM results", len(f.outcome.RPM))
 	} else if f.outcome.Installed {
 		title, role = "✓  Profile installed", "good"
 	} else if errors.Is(f.failure, context.Canceled) {
+		titleCause = context.Canceled
 		title, role = "Operation canceled", "warn"
 	} else if errors.Is(f.failure, lpa.ErrPostponed) {
+		titleCause = lpa.ErrPostponed
 		title, role = "Installation postponed", "warn"
 	} else if errors.Is(f.failure, lpa.ErrRejected) {
+		titleCause = lpa.ErrRejected
 		title, role = "Installation declined", "warn"
 	} else if f.failure != nil {
 		title, role = "Operation failed", "danger"
@@ -132,7 +137,15 @@ func (m *model) outcomeLines(width int) []string {
 		lines = append(lines, m.field("ISD-P AID", clean(f.outcome.ISDPAID), width)...)
 	}
 	if f.failure != nil {
-		lines = append(lines, m.field("Details", clean(f.failure.Error()), width)...)
+		// Joined errors put standalone status messages on their own lines.
+		details := strings.Split(f.failure.Error(), "\n")
+		pendingShown := f.outcome.NotificationPending && errors.Is(f.failure, lpa.ErrNotificationPending)
+		details = slices.DeleteFunc(details, func(line string) bool {
+			return (titleCause != nil && line == titleCause.Error()) || (pendingShown && line == lpa.ErrNotificationPending.Error())
+		})
+		if len(details) > 0 {
+			lines = append(lines, m.field("Details", strings.Join(details, "\n"), width)...)
+		}
 	}
 	for _, line := range app.RPMResultLines(f.outcome.RPM) {
 		lines = append(lines, clean(line))

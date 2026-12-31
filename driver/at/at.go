@@ -2,7 +2,6 @@ package at
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/damonto/euicc-go/driver"
@@ -41,7 +40,7 @@ func (a *AT) Connect() error {
 	}
 	reader, err := wwanat.Open(a.device, defaultBaudRate)
 	if err != nil {
-		return fmt.Errorf("open serial port %s: %w", a.device, err)
+		return err
 	}
 	channel := iso7816.NewChannel(reader, a.options...)
 	if err := channel.Connect(); err != nil {

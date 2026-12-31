@@ -162,7 +162,20 @@ func TestInteractiveInstallCancelAtConsent(t *testing.T) {
 			if !errors.Is(h.m.install.failure, scenario.want) {
 				t.Fatalf("got %v", h.m.install.failure)
 			}
+			if strings.Contains(h.m.View().Content, "Details") {
+				t.Fatal(h.m.View().Content)
+			}
 		})
+	}
+}
+
+func TestNotificationOutcomeKeepsDeliveryError(t *testing.T) {
+	h := newInstallHarness(t, &installTestCard{}, false)
+	h.m.install.outcome = app.InstallResult{Installed: true, NotificationPending: true}
+	h.m.install.failure = errors.Join(lpa.ErrNotificationPending, errors.New("recipient offline"))
+	view := strings.ToLower(strings.Join(h.m.outcomeLines(80), "\n"))
+	if strings.Count(view, "notification pending") != 1 || !strings.Contains(view, "recipient offline") {
+		t.Fatal(view)
 	}
 }
 

@@ -122,6 +122,9 @@ func (m *model) loadNotifications(send bool) tea.Cmd {
 			sendErr = c.card.SendNotifications(ctx)
 		}
 		if err := ctx.Err(); err != nil {
+			if errors.Is(sendErr, err) {
+				return notificationsRead{}, sendErr
+			}
 			return notificationsRead{}, errors.Join(sendErr, err)
 		}
 		// A send may deliver some records before returning an error.

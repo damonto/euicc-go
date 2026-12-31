@@ -3,7 +3,6 @@ package ccid
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -45,11 +44,7 @@ func (c *Reader) ListReaders() ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
-	readers, err := wwanccid.ListReaders(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list CCID readers: %w", err)
-	}
-	return readers, nil
+	return wwanccid.ListReaders(ctx)
 }
 
 // SetReader selects the reader used by Connect.
@@ -83,7 +78,7 @@ func (c *Reader) Connect() error {
 		return wwanccid.OpenExclusive(ctx, c.reader)
 	}, c.options...)
 	if err != nil {
-		return fmt.Errorf("connect CCID reader %q: %w", c.reader, err)
+		return err
 	}
 	c.channel = channel
 	return nil

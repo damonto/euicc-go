@@ -76,7 +76,7 @@ func (m *MBIM) Connect() error {
 	}
 	reader, err := wwanmbim.Open(ctx, options...)
 	if err != nil {
-		return fmt.Errorf("open MBIM reader: %w", err)
+		return err
 	}
 	m.reader = reader
 	return nil
@@ -94,7 +94,7 @@ func (m *MBIM) OpenLogicalChannel(aid []byte) (byte, error) {
 	defer cancel()
 	channel, err := m.reader.OpenChannel(ctx, aid)
 	if err != nil {
-		return 0, fmt.Errorf("open MBIM logical channel: %w", err)
+		return 0, err
 	}
 	if channel == 0 || channel > maxLogicalChannel {
 		var cleanupErr error
@@ -119,7 +119,7 @@ func (m *MBIM) Transmit(command []byte) ([]byte, error) {
 	defer cancel()
 	response, status, err := m.reader.TransmitAPDU(ctx, m.channel, command)
 	if err != nil {
-		return nil, fmt.Errorf("transmit MBIM APDU: %w", err)
+		return nil, err
 	}
 	return append(response, uiccStatusWord(status)...), nil
 }

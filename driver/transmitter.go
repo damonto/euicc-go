@@ -25,7 +25,7 @@ const (
 // performs the I/O needed to establish a session. SmartCardChannel is not safe
 // for concurrent use. A channel implementing ProactiveCommandPending(byte) receives
 // the response length signalled by 91xx for terminal handling. Callers must serialize all operations, including
-// Disconnect.
+// Disconnect. Channel implementations supply the operation context for I/O errors.
 type SmartCardChannel interface {
 	Connect() error
 	Disconnect() error
@@ -103,24 +103,22 @@ func newCardTransmitter(logger *slog.Logger, channel SmartCardChannel, aid []byt
 		return nil, fmt.Errorf("MSS must be between 1 and %d: got %d", maxMSS, mss)
 	}
 	if err := channel.Connect(); err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("connect smart card channel: %w", err),
-			disconnectChannel(channel),
-		)
+		return nil, errors.Join(err, channel.Disconnect())
 	}
 
 	logicalChannel, err := channel.OpenLogicalChannel(aid)
 	if err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("open logical channel: %w", err),
-			disconnectChannel(channel),
-		)
+		return nil, errors.Join(err, channel.Disconnect())
 	}
 	if logicalChannel == 0 || logicalChannel > maxLogicalChannel {
+		var closeErr error
+		if logicalChannel != 0 {
+			closeErr = channel.CloseLogicalChannel(logicalChannel)
+		}
 		return nil, errors.Join(
 			fmt.Errorf("logical channel %d is outside 1..%d", logicalChannel, maxLogicalChannel),
-			closeChannel(channel, logicalChannel),
-			disconnectChannel(channel),
+			closeErr,
+			channel.Disconnect(),
 		)
 	}
 
@@ -130,23 +128,6 @@ func newCardTransmitter(logger *slog.Logger, channel SmartCardChannel, aid []byt
 		logicalChannel: logicalChannel,
 		logger:         logger,
 	}, nil
-}
-
-func closeChannel(channel SmartCardChannel, logicalChannel byte) error {
-	if logicalChannel == 0 {
-		return nil
-	}
-	if err := channel.CloseLogicalChannel(logicalChannel); err != nil {
-		return fmt.Errorf("close logical channel %d: %w", logicalChannel, err)
-	}
-	return nil
-}
-
-func disconnectChannel(channel SmartCardChannel) error {
-	if err := channel.Disconnect(); err != nil {
-		return fmt.Errorf("disconnect smart card channel: %w", err)
-	}
-	return nil
 }
 
 func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
@@ -242,8 +223,8 @@ func (t *cardTransmitter) readCommandResponse(responseData *bytes.Buffer, le byt
 
 func (t *cardTransmitter) Close() error {
 	return errors.Join(
-		closeChannel(t.channel, t.logicalChannel),
-		disconnectChannel(t.channel),
+		t.channel.CloseLogicalChannel(t.logicalChannel),
+		t.channel.Disconnect(),
 	)
 }
 

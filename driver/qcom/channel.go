@@ -53,7 +53,7 @@ func (c *channel) Connect() error {
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 	defer cancel()
 	if err := c.reader.ActivateSlot(ctx); err != nil {
-		return fmt.Errorf("activate QCOM slot: %w", err)
+		return err
 	}
 	c.connected = true
 	return nil
@@ -83,7 +83,7 @@ func (c *channel) OpenLogicalChannel(aid []byte) (byte, error) {
 	defer cancel()
 	channel, err := c.reader.OpenLogicalChannel(ctx, aid)
 	if err != nil {
-		return 0, fmt.Errorf("open QCOM logical channel: %w", err)
+		return 0, err
 	}
 	if channel == 0 || channel > maxLogicalChannel {
 		var cleanupErr error
@@ -107,7 +107,7 @@ func (c *channel) Transmit(command []byte) ([]byte, error) {
 	defer cancel()
 	response, err := c.reader.SendAPDU(ctx, c.channel, command)
 	if err != nil {
-		return nil, fmt.Errorf("transmit QCOM APDU: %w", err)
+		return nil, err
 	}
 	return response, nil
 }

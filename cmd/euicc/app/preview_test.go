@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -17,6 +18,18 @@ type previewModem struct {
 	slotStatus  []byte
 	logicalSlot byte
 	switched    bool
+}
+
+func TestPreviewErrorReportsDeadlineOnce(t *testing.T) {
+	readErr := fmt.Errorf("read slots: %w", context.DeadlineExceeded)
+	closeErr := errors.New("close reader failed")
+	err := previewError(readErr, context.DeadlineExceeded, closeErr)
+	if !errors.Is(err, readErr) || !errors.Is(err, closeErr) || err.Error() != readErr.Error()+"\n"+closeErr.Error() {
+		t.Fatalf("preview error = %v, want read and close errors", err)
+	}
+	if err := previewError(nil, context.Canceled, closeErr); !errors.Is(err, context.Canceled) || !errors.Is(err, closeErr) {
+		t.Fatalf("preview error = %v, want cancellation and close errors", err)
+	}
 }
 
 func (m *previewModem) Close() error { return nil }

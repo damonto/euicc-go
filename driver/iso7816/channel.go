@@ -143,7 +143,7 @@ func (c *Channel) Transmit(command []byte) ([]byte, error) {
 	}
 	response, err := c.tx.Transmit(ctx, command)
 	if err != nil {
-		return nil, fmt.Errorf("transmit APDU: %w", err)
+		return nil, err
 	}
 	if c.ports != nil && len(response) >= 2 && response[len(response)-2] == 0x91 {
 		if err := c.handleRefresh(ctx, response[len(response)-1]); err != nil {

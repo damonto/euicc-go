@@ -45,7 +45,7 @@ func (r *QRTR) Connect() error {
 	defer cancel()
 	transport, err := wwanqrtr.Open(ctx)
 	if err != nil {
-		return fmt.Errorf("open QRTR transport: %w", err)
+		return err
 	}
 	reader, err := qcom.NewClient(transport, qcom.WithSlot(r.slot))
 	if err != nil {
@@ -53,7 +53,7 @@ func (r *QRTR) Connect() error {
 		if closeErr != nil {
 			closeErr = fmt.Errorf("close QRTR transport: %w", closeErr)
 		}
-		return errors.Join(fmt.Errorf("create QRTR client: %w", err), closeErr)
+		return errors.Join(err, closeErr)
 	}
 	r.reader = reader
 	if err := r.channel.Connect(); err != nil {

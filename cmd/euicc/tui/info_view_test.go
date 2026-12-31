@@ -50,6 +50,22 @@ func TestScrollProfileDetails(t *testing.T) {
 	}
 }
 
+func TestCardInfoDisplaysReadErrorOnce(t *testing.T) {
+	m, _ := setup(t)
+	m.screen = cardInfoScreen
+	const message = "EID: reader unavailable"
+	m.notice = message
+	cardInfoRead{ReadErrors: []string{message}}.apply(m, nil)
+	if view := m.View().Content; strings.Count(view, message) != 1 {
+		t.Fatal(view)
+	}
+	m.notice = "unexpected failure"
+	cardInfoRead{}.apply(m, nil)
+	if !strings.Contains(m.View().Content, m.notice) || m.notice == "" {
+		t.Fatal(m.View().Content)
+	}
+}
+
 func TestCardInfoScrollResetsOnOpen(t *testing.T) {
 	m, c := setup(t)
 	m.conn.card = &localCard{testCard: c}

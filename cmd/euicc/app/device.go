@@ -83,9 +83,6 @@ func (Hardware) Discover(ctx context.Context) ([]Device, error) {
 	readerCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	readers, readerErr := wwanccid.ListReaders(readerCtx)
 	cancel()
-	if readerErr != nil {
-		readerErr = fmt.Errorf("list CCID readers: %w", readerErr)
-	}
 	modems, modemErr := modem.Discover(ctx)
 	devices := make([]Device, 0, len(readers)+len(modems))
 	for _, name := range readers {
@@ -203,7 +200,7 @@ func (Hardware) Open(target Target) (Session, error) {
 	}
 	client, err := lpa.New(&lpa.Options{Channel: ch, Version: target.Version, RootCAs: target.RootCAs})
 	if err != nil {
-		return nil, fmt.Errorf("open %s device %q: %w", target.Driver, target.Device.Device, err)
+		return nil, err
 	}
 	return &cardSession{client: client, target: target}, nil
 }

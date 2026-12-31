@@ -105,7 +105,7 @@ func readSIMSlots(ctx context.Context, device Device) ([]modemqmi.SIMSlot, error
 	}
 	modem := modemqmi.New(client, device.Device)
 	slots, err := modem.SIMSlots(ctx)
-	return slots, errors.Join(err, ctx.Err(), modem.Close())
+	return slots, previewError(err, ctx.Err(), modem.Close())
 }
 
 func (h Hardware) previewSlot(ctx context.Context, target Target) ([]ActiveProfile, error) {
@@ -120,10 +120,17 @@ func (h Hardware) previewSlot(ctx context.Context, target Target) ([]ActiveProfi
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, session.Close())
+		return nil, previewError(nil, err, session.Close())
 	}
 	profiles, readErr := session.Profiles()
-	return activeProfiles(profiles, target.Slot), errors.Join(readErr, ctx.Err(), session.Close())
+	return activeProfiles(profiles, target.Slot), previewError(readErr, ctx.Err(), session.Close())
+}
+
+func previewError(readErr, ctxErr, closeErr error) error {
+	if errors.Is(readErr, ctxErr) || errors.Is(closeErr, ctxErr) {
+		ctxErr = nil
+	}
+	return errors.Join(readErr, ctxErr, closeErr)
 }
 
 func activeProfiles(profiles []Profile, slot int) []ActiveProfile {

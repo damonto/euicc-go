@@ -61,7 +61,7 @@ func (q *QMI) Connect() error {
 	}
 	transport, err := wwanqmi.Open(ctx, accessOption)
 	if err != nil {
-		return fmt.Errorf("open QMI transport: %w", err)
+		return err
 	}
 	reader, err := qcom.NewClient(transport, qcom.WithSlot(q.slot))
 	if err != nil {
@@ -69,7 +69,7 @@ func (q *QMI) Connect() error {
 		if closeErr != nil {
 			closeErr = fmt.Errorf("close QMI transport: %w", closeErr)
 		}
-		return errors.Join(fmt.Errorf("create QMI client: %w", err), closeErr)
+		return errors.Join(err, closeErr)
 	}
 	q.reader = reader
 	if err := q.channel.Connect(); err != nil {

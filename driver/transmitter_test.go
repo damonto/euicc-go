@@ -100,19 +100,24 @@ func TestNewTransmitterValidatesBeforeConnecting(t *testing.T) {
 }
 
 func TestNewTransmitterCleansUpFailedInitialization(t *testing.T) {
-	connectErr := errors.New("connect")
+	connectErr := errors.New("opening reader: service unavailable")
 	channel := &fakeSmartCardChannel{connectErr: connectErr}
-	if _, err := NewTransmitter(discardLogger(), channel, nil, 254); !errors.Is(err, connectErr) {
+	if _, err := NewTransmitter(discardLogger(), channel, nil, 254); !errors.Is(err, connectErr) || err.Error() != connectErr.Error() {
 		t.Fatalf("NewTransmitter() error = %v, want connect error", err)
 	}
 	if !channel.disconnected {
 		t.Fatal("NewTransmitter() did not disconnect after Connect failure")
 	}
 
-	openErr := errors.New("open")
-	channel = &fakeSmartCardChannel{logicalChannel: 3, openErr: openErr}
-	if _, err := NewTransmitter(discardLogger(), channel, nil, 254); !errors.Is(err, openErr) {
-		t.Fatalf("NewTransmitter() error = %v, want open error", err)
+	openErr := errors.New("select AID: 6A82")
+	disconnectErr := errors.New("close reader: device disconnected")
+	channel = &fakeSmartCardChannel{logicalChannel: 3, openErr: openErr, disconnectErr: disconnectErr}
+	_, err := NewTransmitter(discardLogger(), channel, nil, 254)
+	if !errors.Is(err, openErr) || !errors.Is(err, disconnectErr) {
+		t.Fatalf("NewTransmitter() error = %v, want open and disconnect errors", err)
+	}
+	if want := openErr.Error() + "\n" + disconnectErr.Error(); err.Error() != want {
+		t.Fatalf("NewTransmitter() error = %q, want %q", err, want)
 	}
 	if channel.closedChannel != 0 || !channel.disconnected {
 		t.Fatalf("NewTransmitter() cleanup = close %d, disconnect %t; want disconnect only", channel.closedChannel, channel.disconnected)

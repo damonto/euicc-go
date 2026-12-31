@@ -100,6 +100,20 @@ func TestPartialNotificationSend(t *testing.T) {
 	}
 }
 
+func TestCanceledNotificationSendReportsCauseOnce(t *testing.T) {
+	m, _ := setup(t)
+	card := &waitingNotificationCard{started: make(chan struct{})}
+	m.conn.card = card
+	go func() {
+		<-card.started
+		m.cancel()
+	}()
+	reply := m.loadNotifications(true)().(foregroundReply)
+	if !errors.Is(reply.err, context.Canceled) || reply.err.Error() != context.Canceled.Error() {
+		t.Fatalf("send notifications error = %v, want one cancellation", reply.err)
+	}
+}
+
 func TestCardInfoIncludesFullEID(t *testing.T) {
 	m, c := setup(t)
 	m.conn.card = &localCard{testCard: c}

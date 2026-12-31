@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
@@ -144,6 +145,9 @@ func (r notificationsRead) apply(m *model, err error) tea.Cmd {
 type cardInfoRead app.CardInfo
 
 func (info cardInfoRead) apply(m *model, _ error) tea.Cmd {
+	if len(info.ReadErrors) > 0 && m.notice == strings.Join(info.ReadErrors, "\n") {
+		m.notice = "" // These diagnostics are displayed with the card fields.
+	}
 	m.infoLayout = infoLayout{}
 	m.cardInfo, m.infoOffset = app.CardInfo(info), 0
 	m.freeStorage = nil
