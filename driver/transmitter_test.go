@@ -234,7 +234,7 @@ func TestTransmitterRejectsMoreThan256StoreDataBlocks(t *testing.T) {
 	}
 }
 
-func TestTransmitterRedactsRawAPDUBodiesAtDebugLevel(t *testing.T) {
+func TestTransmitterLogsFullAPDUsAtDebugLevel(t *testing.T) {
 	var logs bytes.Buffer
 	channel := &fakeSmartCardChannel{
 		logicalChannel: 1,
@@ -252,13 +252,13 @@ func TestTransmitterRedactsRawAPDUBodiesAtDebugLevel(t *testing.T) {
 	}
 	output := logs.String()
 	for _, raw := range []string{
-		"command=81E2910002DEAD",
+		"command=81E2910002DEAD00",
 		"response=6102",
 		"command=81C0000002",
 		"response=BEEF9000",
 	} {
-		if strings.Contains(output, raw) {
-			t.Fatalf("debug logs leaked %q: %s", raw, output)
+		if !strings.Contains(output, raw) {
+			t.Fatalf("debug logs missing %q: %s", raw, output)
 		}
 	}
 }
@@ -316,7 +316,35 @@ func TestTransmitterReturnsErrorForUnexpectedStatus(t *testing.T) {
 	if !strings.Contains(err.Error(), "6A82") {
 		t.Fatalf("TransmitRaw() error = %q, want status 6A82", err.Error())
 	}
-	if output := logs.String(); !strings.Contains(output, "status=6A82") {
+	if output := logs.String(); !strings.Contains(output, "status=6A82") || !strings.Contains(output, "response=6A82") {
 		t.Fatalf("debug logs do not contain raw error response: %s", output)
+	}
+}
+
+func TestTransmitterLogsInvalidResponseAndTransportErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		responses [][]byte
+		want      string
+	}{
+		{name: "short response", responses: [][]byte{{0xAB}}, want: "response=AB"},
+		{name: "transport error", want: "unexpected transmit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			channel := &fakeSmartCardChannel{logicalChannel: 1, responses: tc.responses}
+			tx, err := NewTransmitter(debugLogger(&logs), channel, nil, 254)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.TransmitRaw([]byte{0xDE, 0xAD}); err == nil {
+				t.Fatal("TransmitRaw() succeeded with an invalid response")
+			}
+			for _, want := range []string{"command=81E2910002DEAD00", "error=", tc.want} {
+				if !strings.Contains(logs.String(), want) {
+					t.Fatalf("debug logs missing %q: %s", want, &logs)
+				}
+			}
+		})
 	}
 }

@@ -60,6 +60,9 @@ type Options struct {
 	// MSS is the maximum APDU size. It defaults to 255.
 	MSS int
 	// Logger is the logger for the LPA client. It defaults to slog.Default().
+	// Debug logs include full APDU commands and responses and HTTP headers and bodies
+	// without redaction. HTTP request bodies are logged in chunks as they are sent,
+	// and response bodies are buffered at debug level. Non-UTF-8 bytes use body_hex.
 	Logger *slog.Logger
 	// Timeout is the timeout for the HTTP client. It defaults to 30 seconds.
 	Timeout time.Duration

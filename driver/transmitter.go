@@ -172,13 +172,16 @@ func (t *cardTransmitter) transmitAPDU(request *wwanapdu.Request) (wwanapdu.Resp
 		return nil, err
 	}
 	ctx := context.Background()
-	t.logger.DebugContext(ctx, "send APDU", "ins", request.INS, "length", len(command))
+	t.logger.DebugContext(ctx, "send APDU",
+		"ins", request.INS, "length", len(command), "command", hexBytes(command))
 	b, err := t.channel.Transmit(command)
-	if err != nil {
-		return nil, err
+	if err == nil && len(b) < 2 {
+		err = errors.New("missing APDU status word")
 	}
-	if len(b) < 2 {
-		return nil, errors.New("missing APDU status word")
+	if err != nil {
+		t.logger.DebugContext(ctx, "receive APDU",
+			"length", len(b), "response", hexBytes(b), "error", err)
+		return nil, err
 	}
 	response := wwanapdu.Response(b)
 	if response.SW1() == 0x91 {
@@ -186,7 +189,8 @@ func (t *cardTransmitter) transmitAPDU(request *wwanapdu.Request) (wwanapdu.Resp
 			listener.ProactiveCommandPending(response.SW2())
 		}
 	}
-	t.logger.DebugContext(ctx, "receive APDU", "status", fmt.Sprintf("%04X", response.SW()), "length", len(b))
+	t.logger.DebugContext(ctx, "receive APDU",
+		"status", fmt.Sprintf("%04X", response.SW()), "length", len(b), "response", hexBytes(b))
 	if !response.OK() && response.SW1() != 0x91 && !response.HasMore() {
 		err = wwanapdu.StatusError{SW: response.SW()}
 	}
