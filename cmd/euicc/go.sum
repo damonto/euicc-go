@@ -26,10 +26,10 @@ github.com/clipperhouse/displaywidth v0.11.0 h1:lBc6kY44VFw+TDx4I8opi/EtL9m20WSE
 github.com/clipperhouse/displaywidth v0.11.0/go.mod h1:bkrFNkf81G8HyVqmKGxsPufD3JhNl3dSqnGhOoSD/o0=
 github.com/clipperhouse/uax29/v2 v2.7.0 h1:+gs4oBZ2gPfVrKPthwbMzWZDaAFPGYK72F0NJv2v7Vk=
 github.com/clipperhouse/uax29/v2 v2.7.0/go.mod h1:EFJ2TJMRUaplDxHKj1qAEhCtQPW2tJSwu5BF98AuoVM=
-github.com/damonto/euicc-go v1.2.1-0.20261229083659-c7ce3d0d2de2 h1:ARj5VaVQmaSnMV9Gy2rr9ZH/BgTarUPQiAamprAUfDo=
-github.com/damonto/euicc-go v1.2.1-0.20261229083659-c7ce3d0d2de2/go.mod h1:pDcmhN1wBSb2gudsB1oG1mHHHmz1/Msz5//UUt+f6Sg=
-github.com/damonto/wwan-go v0.2.0 h1:mJ1AA6ObXCIQ3Dnns7ALq60FMpii+9dM+etByjRio/4=
-github.com/damonto/wwan-go v0.2.0/go.mod h1:SSCcR5taICO7ce3Uqz2VyZDx66UTchy0YO8NQZiNeiE=
+github.com/damonto/euicc-go v1.2.1-0.20270101164125-f0576495755f h1:Zcr8fDw9S1X8pi4J5zguc8NKhmWZjp9imDKkUozcGZk=
+github.com/damonto/euicc-go v1.2.1-0.20270101164125-f0576495755f/go.mod h1:xZdjF9lv9Qo3MbqjRW2DahRYVjNCMURzHjxiAkDDBoY=
+github.com/damonto/wwan-go v0.2.1-0.20270101162840-19a87a8e900e h1:mROU6rDLc9UmOeTslWDH3xFt0NBPvutZMmrEaGhe9dU=
+github.com/damonto/wwan-go v0.2.1-0.20270101162840-19a87a8e900e/go.mod h1:SSCcR5taICO7ce3Uqz2VyZDx66UTchy0YO8NQZiNeiE=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/lucasb-eyer/go-colorful v1.5.0 h1:sMisPWYMqx44KOS7A8m6jWeQhQ5utSHdfif04hL5FKQ=

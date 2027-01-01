@@ -6,8 +6,8 @@ require (
 	charm.land/bubbletea/v2 v2.4.1
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/damonto/euicc-go v1.2.1-0.20261229083659-c7ce3d0d2de2
-	github.com/damonto/wwan-go v0.2.0
+	github.com/damonto/euicc-go v1.2.1-0.20270101164125-f0576495755f
+	github.com/damonto/wwan-go v0.2.1-0.20270101162840-19a87a8e900e
 	golang.org/x/sys v0.51.0
 )
 
