@@ -30,9 +30,16 @@ type DeviceCapabilities struct {
 	V3       TerminalCapabilities
 }
 
+type FormFactor byte
+
+const (
+	FormFactorRemovable FormFactor = iota
+	FormFactorFixed
+)
+
 // TerminalCapabilities contains the terminal fields of v3 DeviceCapabilities.
 type TerminalCapabilities struct {
-	FormFactor byte // 0 removable, 1 non-removable
+	FormFactor FormFactor
 	CATClasses []bool
 }
 

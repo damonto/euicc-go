@@ -10,9 +10,17 @@ import (
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 )
 
+type foregroundOperation string
+
 const (
-	discoveringDevices = "Finding devices…"
-	openingCard        = "Reading card…"
+	discoveringDevices   foregroundOperation = "Finding devices…"
+	openingCard          foregroundOperation = "Reading card…"
+	checkingSlots        foregroundOperation = "Checking modem slots…"
+	readingProfile       foregroundOperation = "Reading profile…"
+	applyingChange       foregroundOperation = "Applying change…"
+	readingNotifications foregroundOperation = "Reading notifications…"
+	sendingNotifications foregroundOperation = "Sending notifications…"
+	readingCardInfo      foregroundOperation = "Reading card information…"
 )
 
 // Background commands produce data. Only the event loop applies it to the model.
@@ -26,8 +34,8 @@ type foregroundReply struct {
 	err  error
 }
 
-func startCommand[T foregroundData](m *model, label string, work func(context.Context, *connection) (T, error)) tea.Cmd {
-	m.busy = label
+func startCommand[T foregroundData](m *model, operation foregroundOperation, work func(context.Context, *connection) (T, error)) tea.Cmd {
+	m.busy = operation
 	m.commandID++
 	id, ctx, conn := m.commandID, m.ctx, m.conn
 	return func() tea.Msg {

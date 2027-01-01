@@ -82,7 +82,7 @@ func (m *model) syncInspector() tea.Cmd {
 			r.err = fmt.Errorf("session closed")
 			return r
 		}
-		r.profile, r.err = conn.card.Profile(selected)
+		r.profile, r.err = conn.card.Profile(ctx, selected)
 		return r
 	}
 }
@@ -103,7 +103,7 @@ func (m *model) inspectorPane(selected app.Profile, width, height int) []string 
 	if lines == nil || ins.selected != selected.ICCID || ins.width != width {
 		lines = nil
 		if status != "" {
-			lines = append(lines, m.paint("muted", status))
+			lines = append(lines, m.paint(styleMuted, status))
 		}
 		for _, field := range app.ProfileFields(p) {
 			lines = append(lines, m.field(field.Label, field.Value, width)...)
@@ -114,15 +114,15 @@ func (m *model) inspectorPane(selected app.Profile, width, height int) []string 
 	}
 	room := max(1, height-1)
 	first, last := infoWindow(len(lines), room, ins.offset)
-	page := []string{m.paint("accent", "Selected profile")}
+	page := []string{m.paint(styleAccent, "Selected profile")}
 	page = append(page, lines[first:last]...)
 	if len(lines) > room && room > 1 {
-		page = append(page, m.paint("muted", fmt.Sprintf("PgUp/PgDn  %d–%d / %d", first+1, last, len(lines))))
+		page = append(page, m.paint(styleMuted, fmt.Sprintf("PgUp/PgDn  %d–%d / %d", first+1, last, len(lines))))
 	}
 	return page
 }
 
-func (m *model) pageInspector(direction string) {
+func (m *model) pageInspector(key rune) {
 	_, width, height, _, _ := m.frame()
 	if m.filter != "" {
 		height--
@@ -134,7 +134,7 @@ func (m *model) pageInspector(direction string) {
 	room := height - 1
 	first, last := infoWindow(len(ins.lines), room, ins.offset)
 	step := last - first
-	if direction == "pgup" {
+	if key == tea.KeyPgUp {
 		step = -step
 	}
 	ins.offset, _ = infoWindow(len(ins.lines), room, first+step)

@@ -9,6 +9,19 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
+)
+
+type RPMAction string
+
+const (
+	RPMEnable         RPMAction = "enable"
+	RPMDisable        RPMAction = "disable"
+	RPMDelete         RPMAction = "delete"
+	RPMList           RPMAction = "list"
+	RPMUpdateMetadata RPMAction = "updateMetadata"
+	RPMContactPCMP    RPMAction = "contactPCMP"
+	RPMTerminated     RPMAction = "terminated"
 )
 
 // RPMMetadataUpdate identifies an object replaced by UpdateMetadata.
@@ -16,19 +29,19 @@ import (
 // Encoded contains the full data object for applications inspecting complex updates.
 type RPMMetadataUpdate struct {
 	Tag     bertlv.Tag
-	Text    string
+	Text    *string
 	Encoded []byte
 }
 
-func (cmd *RPMCommand) decodeDetails(kind int, fields []*bertlv.TLV) error {
-	if kind == 6 {
+func (cmd *RPMCommand) decodeDetails(fields []*bertlv.TLV) error {
+	if cmd.Action == RPMContactPCMP {
 		return errLPRUnsupported
 	}
-	if kind == 4 {
+	if cmd.Action == RPMList {
 		return cmd.decodeList(fields)
 	}
 	expected := 1
-	if kind == 5 {
+	if cmd.Action == RPMUpdateMetadata {
 		expected = 2
 	}
 	if len(fields) != expected {
@@ -37,7 +50,7 @@ func (cmd *RPMCommand) decodeDetails(kind int, fields []*bertlv.TLV) error {
 	if err := cmd.decodeICCID(fields[0]); err != nil {
 		return err
 	}
-	if kind == 5 {
+	if cmd.Action == RPMUpdateMetadata {
 		return cmd.decodeUpdates(fields[1])
 	}
 	return nil
@@ -113,17 +126,21 @@ func (cmd *RPMCommand) decodeUpdates(request *bertlv.TLV) error {
 			continue
 		}
 		update := RPMMetadataUpdate{Tag: bytes.Clone(field.Tag)}
-		switch key {
-		case "\x91", "\x92", "\x9b":
-			if !utf8.Valid(field.Value) || key == "\x91" && utf8.RuneCount(field.Value) > 32 || key == "\x92" && utf8.RuneCount(field.Value) > 64 {
+		tag := field.Tag
+		switch {
+		case tag.Equal(sgp22.TagServiceProviderName), tag.Equal(sgp22.TagProfileName), tag.Equal(sgp22v3.TagHRIServerAddress):
+			if !utf8.Valid(field.Value) || tag.Equal(sgp22.TagServiceProviderName) && utf8.RuneCount(field.Value) > 32 ||
+				tag.Equal(sgp22.TagProfileName) && utf8.RuneCount(field.Value) > 64 {
 				return errors.New("invalid text in RPM metadata update")
 			}
-			update.Text = string(field.Value)
-		case "\x94":
+			update.Text = new(string(field.Value))
+		case tag.Equal(sgp22.TagProfileIcon):
 			if len(field.Value) > 1024 {
 				return errors.New("oversize RPM profile icon")
 			}
-		case "\x93", "\x99", "\xbf\x22", "\xb6", "\xba", "\xbc", "\xbd", "\xbf\x20":
+		case tag.Equal(sgp22.TagProfileIconType), tag.Equal(sgp22.TagProfilePolicyRules), tag.Equal(sgp22.TagServiceSpecificData),
+			tag.Equal(sgp22.TagNotificationConfigurationInfo), tag.Equal(sgp22v3.TagRPMConfiguration), tag.Equal(sgp22v3.TagLPRConfiguration),
+			tag.Equal(sgp22v3.TagEnterpriseConfiguration), tag.Equal(sgp22v3.TagDeviceChangeConfiguration):
 		default:
 			return sgp22.ErrUnexpectedTag
 		}

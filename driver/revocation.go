@@ -10,10 +10,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/damonto/euicc-go/bertlv"
+)
+
+var (
+	oidKeyUsage                 = asn1.ObjectIdentifier{2, 5, 29, 15}
+	oidExtendedKeyUsage         = asn1.ObjectIdentifier{2, 5, 29, 37}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+	oidAuthorityKeyIdentifier   = asn1.ObjectIdentifier{2, 5, 29, 35}
+	oidCRLNumber                = asn1.ObjectIdentifier{2, 5, 29, 20}
+	oidGSMAExpirationDate       = asn1.ObjectIdentifier{2, 23, 146, 1, 2, 0, 1}
+	partialCRLExtensions        = []asn1.ObjectIdentifier{{2, 5, 29, 27}, {2, 23, 146, 1, 2, 0, 2}, {2, 23, 146, 1, 2, 0, 3}}
 )
 
 // Cache only verified full CRLs, scoped to their signing issuer and distribution point.
@@ -57,7 +68,7 @@ func (c *revocationChecker) verifyChain(chain []*x509.Certificate) error {
 		if esim && (len(cert.SubjectKeyId) == 0 || len(issuer.SubjectKeyId) == 0 || !bytes.Equal(cert.AuthorityKeyId, issuer.SubjectKeyId)) {
 			return errors.New("RSP certificate key identifiers do not match")
 		}
-		if esim && i == 0 && (!criticalExtension(cert, "2.5.29.15") || !criticalExtension(cert, "2.5.29.37")) {
+		if esim && i == 0 && (!criticalExtension(cert, oidKeyUsage) || !criticalExtension(cert, oidExtendedKeyUsage)) {
 			return errors.New("missing critical TLS key usage extensions")
 		}
 		list, err := c.currentList(cert, issuer)
@@ -155,9 +166,9 @@ func (c *revocationChecker) fetch(url string, issuer *x509.Certificate) (*x509.R
 	return list, nil
 }
 
-func criticalExtension(cert *x509.Certificate, oid string) bool {
+func criticalExtension(cert *x509.Certificate, oid asn1.ObjectIdentifier) bool {
 	for _, ext := range cert.Extensions {
-		if ext.Id.String() == oid {
+		if ext.Id.Equal(oid) {
 			return ext.Critical
 		}
 	}
@@ -166,14 +177,14 @@ func criticalExtension(cert *x509.Certificate, oid string) bool {
 
 func validateCRLScope(list *x509.RevocationList, url string) error {
 	for _, ext := range list.Extensions {
-		switch ext.Id.String() {
-		case "2.5.29.27", "2.23.146.1.2.0.2", "2.23.146.1.2.0.3":
+		switch {
+		case slices.ContainsFunc(partialCRLExtensions, ext.Id.Equal):
 			return errors.New("delta or segmented CRL cannot establish certificate status")
-		case "2.5.29.28":
+		case ext.Id.Equal(oidIssuingDistributionPoint):
 			if !fullDistributionPoint(ext.Value, url) {
 				return errors.New("CRL distribution point does not cover this certificate")
 			}
-		case "2.5.29.35", "2.5.29.20":
+		case ext.Id.Equal(oidAuthorityKeyIdentifier), ext.Id.Equal(oidCRLNumber):
 			// Authority key identifier and CRL number are parsed by crypto/x509.
 		default:
 			if ext.Critical {
@@ -186,7 +197,7 @@ func validateCRLScope(list *x509.RevocationList, url string) error {
 			if !ext.Critical {
 				continue
 			}
-			if ext.Id.String() != "2.23.146.1.2.0.1" {
+			if !ext.Id.Equal(oidGSMAExpirationDate) {
 				return fmt.Errorf("unsupported critical CRL entry extension %s", ext.Id)
 			}
 			// Check the GSMA expiration date. Retain the revocation even after expiry.

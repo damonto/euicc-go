@@ -59,13 +59,28 @@ func (r *ListNotificationRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	return (*sgp22.ListNotificationRequest[NotificationEvent])(r).MarshalBERTLV()
 }
 
+type AuthenticationContext byte
+
+const (
+	ContextCommon AuthenticationContext = iota
+	ContextDeviceChange
+	ContextProfileRecovery
+)
+
+type RSPOperation byte
+
+const (
+	OperationDownload RSPOperation = 1 << iota
+	OperationRPM
+)
+
 // AuthenticateServerRequest is used to authenticate the server.
 //
 // See SGP.22 v3.1 §5.7.13, ES10b.AuthenticateServer.
 type AuthenticateServerRequest struct {
 	CardCapabilities           sgp22.CapabilityBits
-	ContextKind                byte // 0 common authentication, 1 device change, 2 profile recovery
-	Operation                  byte // bit 0 profile download, bit 1 RPM
+	ContextKind                AuthenticationContext
+	Operation                  RSPOperation
 	ICCID                      sgp22.ICCID
 	TargetEID, TargetTAC       []byte
 	MatchingIDSource           *bertlv.TLV
@@ -96,20 +111,20 @@ func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.ContextKind != 0 && (r.MatchingID != nil || r.Operation != 0 || r.MatchingIDSource != nil) {
+	if r.ContextKind != ContextCommon && (r.MatchingID != nil || r.Operation != 0 || r.MatchingIDSource != nil) {
 		return nil, errors.New("common authentication fields in device-change context")
 	}
-	if r.ContextKind != 1 && (r.TargetEID != nil || r.TargetTAC != nil) {
+	if r.ContextKind != ContextDeviceChange && (r.TargetEID != nil || r.TargetTAC != nil) {
 		return nil, errors.New("target device identity outside of device change")
 	}
 	if len(r.ICCID) != 0 && len(r.ICCID) != 10 {
 		return nil, errors.New("invalid authentication ICCID")
 	}
-	if r.ContextKind > 2 {
+	if r.ContextKind > ContextProfileRecovery {
 		return nil, errors.New("invalid authentication context")
 	}
 	ctxParams1 := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(uint64(r.ContextKind)))
-	if r.ContextKind != 0 {
+	if r.ContextKind != ContextCommon {
 		if len(r.ICCID) != 10 {
 			return nil, errors.New("device change and recovery require an ICCID")
 		}
@@ -120,12 +135,12 @@ func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 	}
 	ctxParams1.Children = append(ctxParams1.Children, deviceInfo)
 	switch r.ContextKind {
-	case 0:
-		if r.Operation > 3 {
+	case ContextCommon:
+		if r.Operation&^(OperationDownload|OperationRPM) != 0 {
 			return nil, errors.New("invalid RSP operation")
 		}
-		if r.Operation > 1 {
-			field, err := bertlv.MarshalValue(bertlv.ContextSpecific.Primitive(2), primitive.MarshalNamedBits([]bool{r.Operation&1 != 0, r.Operation&2 != 0}))
+		if r.Operation&OperationRPM != 0 {
+			field, err := bertlv.MarshalValue(bertlv.ContextSpecific.Primitive(2), primitive.MarshalNamedBits([]bool{r.Operation&OperationDownload != 0, true}))
 			if err != nil {
 				return nil, err
 			}
@@ -137,7 +152,7 @@ func (r *AuthenticateServerRequest) MarshalBERTLV() (*bertlv.TLV, error) {
 		if r.MatchingIDSource != nil {
 			ctxParams1.Children = append(ctxParams1.Children, bertlv.NewChildren(bertlv.ContextSpecific.Constructed(3), r.MatchingIDSource))
 		}
-	case 1:
+	case ContextDeviceChange:
 		if r.TargetEID != nil {
 			if len(r.TargetEID) != 16 {
 				return nil, errors.New("invalid target EID")

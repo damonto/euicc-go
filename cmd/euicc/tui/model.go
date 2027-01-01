@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
 )
 
@@ -44,9 +46,9 @@ type model struct {
 	cursor          int
 	input           string
 	notice          string
-	busy            string
+	busy            foregroundOperation
 	commandID       uint64
-	action          string
+	action          profileAction
 	actionsOpen     bool
 	actionCursor    int
 	deleteConfirmed bool
@@ -76,24 +78,19 @@ type model struct {
 	notificationCursor int
 }
 
-func newModel(b app.Backend) *model {
-	ctx, cancel := context.WithCancel(context.Background())
+func newModel(parent context.Context, b app.Backend) *model {
+	ctx, cancel := context.WithCancel(parent)
 	return &model{
 		ctx: ctx, cancel: cancel, conn: &connection{backend: b},
 		firstScan: true, busy: discoveringDevices, width: 80, height: 24,
 	}
 }
 
-// Run starts the terminal with the default RSP version.
-func Run(b app.Backend, input io.Reader, output io.Writer) error {
-	return RunWithVersion(b, input, output, lpa.V2)
-}
-
-// RunWithVersion uses the selected RSP version for all card sessions.
-func RunWithVersion(b app.Backend, input io.Reader, output io.Writer, version lpa.Version) error {
-	m := newModel(b)
+// Run uses the selected RSP version for all card sessions.
+func Run(ctx context.Context, b app.Backend, input io.Reader, output io.Writer, version lpa.Version) error {
+	m := newModel(ctx, b)
 	m.version = version
-	_, err := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(output)).Run()
+	_, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(input), tea.WithOutput(output)).Run()
 	m.cancel()
 	return errors.Join(err, m.conn.shutdown())
 }
@@ -167,7 +164,7 @@ func (m *model) choose(d app.Device) tea.Cmd {
 	m.slots = nil
 	m.freeStorage = nil
 	m.detail, m.eid, m.filter = app.Profile{}, "", ""
-	if d.Driver == "qmi" {
+	if d.Driver == app.DriverQMI {
 		m.stopPreviews()
 		m.screen = devicesScreen
 		return m.readSlots(d)
@@ -199,7 +196,7 @@ func (m *model) matchingProfiles(query string) []app.Profile {
 	filter := strings.ToLower(query)
 	var out []app.Profile
 	for _, p := range m.profiles {
-		for _, field := range []string{p.ICCID, p.Name, p.Nickname, p.Provider, p.State} {
+		for _, field := range []string{p.ICCID, p.Name, p.Nickname, p.Provider, p.State.String()} {
 			if strings.Contains(strings.ToLower(field), filter) {
 				out = append(out, p)
 				break
@@ -219,8 +216,8 @@ func (m *model) editing() bool {
 }
 
 func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
-	k := key.String()
-	if k == "ctrl+c" || (k == "q" && (!m.editing() || m.busy != "")) {
+	code := shortcutCode(key, 0)
+	if shortcutCode(key, tea.ModCtrl) == 'c' || (code == 'q' && (!m.editing() || m.busy != "")) {
 		m.quitting = true
 		m.cancel()
 		if m.busy == "" {
@@ -232,20 +229,20 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.actionsOpen {
-		return m.actionsKey(k)
+		return m.actionsKey(code)
 	}
 	actions := m.actions()
-	if (k == "space" || k == " ") && len(actions) > 0 {
+	if code == tea.KeySpace && len(actions) > 0 {
 		m.actionsOpen = true
 		m.actionCursor = 0
 		return nil
 	}
 	for _, action := range actions {
-		if k == action.key {
+		if code == action.key {
 			return action.run()
 		}
 	}
-	if (m.screen == detailScreen || m.screen == cardInfoScreen) && m.scrollInfo(k) {
+	if (m.screen == detailScreen || m.screen == cardInfoScreen) && m.scrollInfo(code) {
 		return nil
 	}
 	if m.editing() {
@@ -253,61 +250,59 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch m.screen {
 	case devicesScreen:
-		if k == "up" || k == "down" {
-			m.move(k, len(m.devices))
-		}
+		m.move(code, len(m.devices))
 	case driverScreen:
-		switch k {
-		case "1", "2":
-			driver := "ccid"
-			if k == "2" {
-				driver = "qmi"
+		switch code {
+		case '1', '2':
+			driver := app.DriverCCID
+			if code == '2' {
+				driver = app.DriverQMI
 			}
 			m.target = app.Target{Device: app.Device{Driver: driver}}
 			m.screen, m.input = pathScreen, ""
-		case "esc":
+		case tea.KeyEsc:
 			m.screen = devicesScreen
 			return m.nextPreview()
 		}
 	case notificationsScreen:
-		switch k {
-		case "esc", "left":
+		switch code {
+		case tea.KeyEsc, tea.KeyLeft:
 			m.screen, m.notice = profilesScreen, ""
-		case "up":
+		case tea.KeyUp:
 			m.notificationCursor = max(0, m.notificationCursor-1)
-		case "down":
+		case tea.KeyDown:
 			m.notificationCursor = min(max(0, len(m.notifications)-1), m.notificationCursor+1)
-		case "r":
+		case 'r':
 			return m.showNotifications()
-		case "s":
+		case 's':
 			if len(m.notifications) > 0 {
 				return m.loadNotifications(true)
 			}
 		}
 	case cardInfoScreen:
-		switch k {
-		case "esc", "left":
+		switch code {
+		case tea.KeyEsc, tea.KeyLeft:
 			m.screen, m.notice = profilesScreen, ""
-		case "r":
+		case 'r':
 			return m.showCardInfo()
 		}
 	case profilesScreen:
-		switch k {
-		case "pgup", "pgdown":
-			m.pageInspector(k)
-		case "up", "down":
-			m.move(k, len(m.visible()))
+		switch code {
+		case tea.KeyPgUp, tea.KeyPgDown:
+			m.pageInspector(code)
+		case tea.KeyUp, tea.KeyDown:
+			m.move(code, len(m.visible()))
 		}
 	case detailScreen:
-		if k == "esc" || k == "left" {
+		if code == tea.KeyEsc || code == tea.KeyLeft {
 			m.screen = profilesScreen
 		}
 	case confirmScreen:
-		switch k {
-		case "esc", "n":
+		switch code {
+		case tea.KeyEsc, 'n':
 			m.screen = detailScreen
-		case "y":
-			if m.action == "delete" && !m.deleteConfirmed {
+		case 'y':
+			if m.action == deleteAction && !m.deleteConfirmed {
 				m.deleteConfirmed = true
 				return nil
 			}
@@ -317,24 +312,24 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) move(k string, count int) {
-	if k == "up" && m.cursor > 0 {
+func (m *model) move(code rune, count int) {
+	if code == tea.KeyUp && m.cursor > 0 {
 		m.cursor--
 	}
-	if k == "down" && m.cursor+1 < count {
+	if code == tea.KeyDown && m.cursor+1 < count {
 		m.cursor++
 	}
 }
 
-func (m *model) write(action, name string) tea.Cmd {
+func (m *model) write(action profileAction, name string) tea.Cmd {
 	m.inspector.reset()
 	m.notice = ""
 	return m.mutate(action, m.detail.ICCID, name)
 }
 
 func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
-	switch key.String() {
-	case "esc":
+	switch shortcutCode(key, 0) {
+	case tea.KeyEsc:
 		switch m.screen {
 		case filterScreen, portScreen:
 			m.screen = profilesScreen
@@ -344,12 +339,12 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 			m.screen = devicesScreen
 		}
 		m.notice = ""
-	case "enter":
+	case tea.KeyEnter:
 		switch m.screen {
 		case filterScreen:
 			m.screen, m.filter, m.cursor = profilesScreen, m.input, 0
 		case renameScreen:
-			return m.write("rename", m.input)
+			return m.write(renameAction, m.input)
 		case slotScreen:
 			n, ok := m.inputSlot()
 			if !ok {
@@ -363,7 +358,11 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 				m.notice = "Enter a mode and optional port."
 				return nil
 			}
-			mode := parts[0]
+			mode, err := iso7816.ParseMEPMode(parts[0])
+			if err != nil {
+				m.notice = err.Error()
+				return nil
+			}
 			port := -1
 			if len(parts) == 2 {
 				n, err := strconv.Atoi(parts[1])
@@ -373,10 +372,7 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 				}
 				port = n
 			}
-			t, err := m.target.Device.Target(m.target.Slot)
-			if err == nil && (mode != "sep" || port != -1) {
-				t, err = t.WithPort(mode, port)
-			}
+			t, err := m.target.WithPort(mode, port)
 			if err != nil {
 				m.notice = err.Error()
 				return nil
@@ -401,11 +397,28 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 	return m.nextPreview()
 }
 
+func shortcutCode(key tea.KeyPressMsg, modifiers tea.KeyMod) rune {
+	if key.Text != "" && key.Text != " " {
+		code, size := utf8.DecodeRuneInString(key.Text)
+		if modifiers == 0 && size == len(key.Text) {
+			return code
+		}
+		return 0
+	}
+	if key.Mod&^(tea.ModCapsLock|tea.ModNumLock|tea.ModScrollLock) != modifiers {
+		return 0
+	}
+	if key.BaseCode != 0 && key.Code > unicode.MaxASCII && key.Code <= unicode.MaxRune {
+		return key.BaseCode
+	}
+	return key.Code
+}
+
 func editText(value string, key tea.KeyPressMsg) string {
-	switch key.String() {
-	case "ctrl+u":
+	switch {
+	case shortcutCode(key, tea.ModCtrl) == 'u':
 		return ""
-	case "backspace":
+	case shortcutCode(key, 0) == tea.KeyBackspace:
 		_, size := utf8.DecodeLastRuneInString(value)
 		return value[:len(value)-size]
 	default:
@@ -414,8 +427,8 @@ func editText(value string, key tea.KeyPressMsg) string {
 }
 
 func targetLabel(t app.Target) string {
-	v := fmt.Sprintf("%s  %s", strings.ToUpper(t.Driver), t.Device.Device)
-	if t.Driver == "qmi" {
+	v := fmt.Sprintf("%s  %s", strings.ToUpper(string(t.Driver)), t.Device.Device)
+	if t.Driver == app.DriverQMI {
 		v += fmt.Sprintf("  Slot %d", t.Slot)
 	}
 	return v

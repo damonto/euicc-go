@@ -7,6 +7,14 @@ import (
 	"slices"
 )
 
+type EventType int
+
+const (
+	EventUnspecified EventType = iota
+	EventDownload
+	EventRPM
+)
+
 // EventEntry identifies a download or management event reported by SM-DS.
 type EventEntry struct {
 	HashedICCIDs        [][]byte    `json:"hashedIccids,omitempty"`
@@ -14,7 +22,7 @@ type EventEntry struct {
 	ServiceProviderName string      `json:"serviceProviderName,omitempty"`
 	OperatorID          *OperatorId `json:"operatorId,omitempty"`
 	SourceOID           string      `json:"sourceOid,omitempty"`
-	EventType           int         `json:"eventType,omitempty"`
+	EventType           EventType   `json:"eventType,omitempty"`
 	EventID             string      `json:"eventId"`
 	Address             string      `json:"rspServerAddress"`
 }

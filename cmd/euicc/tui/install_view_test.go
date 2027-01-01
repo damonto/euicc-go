@@ -9,14 +9,14 @@ import (
 )
 
 func TestCompactInstallPane(t *testing.T) {
-	m := newModel(nil)
-	m.install = &installFlow{page: progressPage, status: string(lpa.DownloadStageInstall)}
+	m := newModel(t.Context(), nil)
+	m.install = &installFlow{page: progressPage, stage: lpa.DownloadStageInstall}
 	if lines := m.installPane(24, 1); len(lines) != 1 || !strings.Contains(lines[0], string(lpa.DownloadStageInstall)) {
 		t.Fatalf("short progress pane hid the active stage: %q", lines)
 	}
-	m.install = &installFlow{page: eventsPage, cursor: 2, events: []sgp22.EventEntry{
+	m.install = &installFlow{page: eventsPage, cursor: 2, outcome: lpa.ProfileResult{Events: []sgp22.EventEntry{
 		{Address: "one.example"}, {Address: "two.example"}, {Address: "three.example"},
-	}}
+	}}}
 	lines := m.installPane(24, 2)
 	if len(lines) != 2 || !strings.Contains(lines[1], "three.example") {
 		t.Fatalf("short event list hid the selected server: %q", lines)
@@ -24,7 +24,7 @@ func TestCompactInstallPane(t *testing.T) {
 }
 
 func TestInstallPaneMasksInputs(t *testing.T) {
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	for _, page := range []installPage{activationPage, identityPage, codePage} {
 		m.install = &installFlow{page: page, input: "example-secret"}
 		if page == activationPage {

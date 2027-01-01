@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,17 +14,17 @@ import (
 	"github.com/damonto/euicc-go/sgp22"
 )
 
-func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator string) (*serverAuthentication, error) {
+func (c *Client) initiateAuthentication(ctx context.Context, address *url.URL, oid, ciIndicator string) (*serverAuthentication, error) {
 	if err := validateServer(address); err != nil {
 		return nil, err
 	}
 	recipient := *address
 	c.HTTP.Client.CloseIdleConnections()
-	info, err := c.EUICCInfo1()
+	info, err := c.EUICCInfo1(ctx)
 	if err != nil {
 		return nil, err
 	}
-	capabilities, err := c.cardCapabilities(info)
+	capabilities, err := c.cardCapabilities(ctx, info)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +49,7 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 			return nil, err
 		}
 	}
-	challenge, err := c.EUICCChallenge()
+	challenge, err := c.EUICCChallenge(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 		// CRL stapling, certificate chains and signed SM-DS responses.
 		request.LPARSPCapability = bertlv.NewValue(bertlv.ContextSpecific.Primitive(5), []byte{2, 0xc4})
 	}
-	r, err := sgp22.InvokeHTTP(c.HTTP, &recipient, request)
+	r, err := sgp22.InvokeHTTP(ctx, c.HTTP, &recipient, request)
 	if err != nil {
 		return nil, err
 	}
@@ -101,14 +102,14 @@ func (c *Client) initiateAuthentication(address *url.URL, oid, ciIndicator strin
 // HandleNotification handles the pending notification.
 //
 // See SGP.22 v3.1 §5.6.4, ES9p.HandleNotification.
-func (c *Client) HandleNotification(pendingNotification *sgp22.PendingNotification) error {
+func (c *Client) HandleNotification(ctx context.Context, pendingNotification *sgp22.PendingNotification) error {
 	if pendingNotification == nil || pendingNotification.Notification == nil || pendingNotification.PendingNotification == nil || !validFQDN(pendingNotification.Notification.Address) {
 		return errors.New("invalid pending notification")
 	}
 	request := sgp22.ES9HandleNotificationRequest{
 		PendingNotification: pendingNotification.PendingNotification,
 	}
-	_, err := sgp22.InvokeHTTP(c.HTTP, &url.URL{
+	_, err := sgp22.InvokeHTTP(ctx, c.HTTP, &url.URL{
 		Scheme: "https",
 		Host:   pendingNotification.Notification.Address,
 	}, &request)
@@ -117,12 +118,15 @@ func (c *Client) HandleNotification(pendingNotification *sgp22.PendingNotificati
 
 // SendNotifications drains the pending queue in recipient and sequence order.
 // A failed send or removal leaves later records for that recipient for retry.
-func (c *Client) SendNotifications() error {
-	return c.deliverNotifications(nil)
+func (c *Client) SendNotifications(ctx context.Context) error {
+	return c.deliverNotifications(ctx, nil)
 }
 
-func (c *Client) deliverNotifications(result *sgp22.PendingNotification) error {
-	items, err := c.RetrieveNotificationList(nil)
+func (c *Client) deliverNotifications(ctx context.Context, result *sgp22.PendingNotification) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	items, err := c.RetrieveNotificationList(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -148,17 +152,26 @@ func (c *Client) deliverNotifications(result *sgp22.PendingNotification) error {
 	var failures []error
 	var blocked string
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
 		host := strings.ToLower(item.Notification.Address)
 		if blocked != "" && host == blocked {
 			continue
 		}
-		err := c.HandleNotification(item)
+		err := c.HandleNotification(ctx, item)
 		if err == nil {
-			err = c.RemoveNotificationFromList(item.Notification.SequenceNumber)
+			cleanup, cancel := cleanupContext(ctx)
+			err = c.RemoveNotificationFromList(cleanup, item.Notification.SequenceNumber)
+			cancel()
 		}
 		if err != nil {
 			blocked = host
 			failures = append(failures, fmt.Errorf("deliver notification %d for %s: %w", item.Notification.SequenceNumber, host, err))
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 	return errors.Join(failures...)

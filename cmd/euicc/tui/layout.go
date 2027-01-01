@@ -7,17 +7,26 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var palette = map[string]string{"title": "1", "accent": "1;36", "muted": "2", "selected": "1;30;46", "good": "32", "warn": "33", "danger": "1;31", "rule": "2;36"}
+type textStyle string
 
-func (m *model) paint(role, text string) string {
+const (
+	styleTitle    textStyle = "1"
+	styleAccent   textStyle = "1;36"
+	styleMuted    textStyle = "2"
+	styleSelected textStyle = "1;30;46"
+	styleGood     textStyle = "32"
+	styleWarn     textStyle = "33"
+	styleDanger   textStyle = "1;31"
+	styleRule     textStyle = "2;36"
+)
+
+func (m *model) paint(style textStyle, text string) string {
 	if text == "" || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return text
 	}
-	if code := palette[role]; code != "" {
-		return "\x1b[" + code + "m" + text + "\x1b[0m"
-	}
-	return text
+	return "\x1b[" + string(style) + "m" + text + "\x1b[0m"
 }
+
 func clip(s string, w int) string { return ansi.Truncate(s, max(0, w), "…") }
 func fit(s string, w int) string {
 	s = clip(s, w)
@@ -37,7 +46,7 @@ func (m *model) field(label, value string, width int) []string {
 		parts := strings.Split(ansi.Hardwrap(value, width-n, true), "\n")
 		for i := range parts {
 			if i == 0 {
-				parts[i] = m.paint("muted", prefix) + parts[i]
+				parts[i] = m.paint(styleMuted, prefix) + parts[i]
 			} else {
 				parts[i] = strings.Repeat(" ", n) + parts[i]
 			}
@@ -46,12 +55,12 @@ func (m *model) field(label, value string, width int) []string {
 	}
 	labels := strings.Split(ansi.Hardwrap(clean(label), width, true), "\n")
 	for i := range labels {
-		labels[i] = m.paint("muted", labels[i])
+		labels[i] = m.paint(styleMuted, labels[i])
 	}
 	return append(labels, strings.Split(ansi.Hardwrap(value, width, true), "\n")...)
 }
 func (m *model) inputLine(value string, width int) string {
 	value = clean(value)
 	end := ansi.StringWidth(value)
-	return clip(m.paint("accent", "❯ ")+ansi.Cut(value, max(0, end-max(0, width-3)), end)+m.paint("accent", "▏"), width)
+	return clip(m.paint(styleAccent, "❯ ")+ansi.Cut(value, max(0, end-max(0, width-3)), end)+m.paint(styleAccent, "▏"), width)
 }

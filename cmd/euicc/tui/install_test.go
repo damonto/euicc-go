@@ -19,22 +19,22 @@ type installTestCard struct {
 	processed        []string
 }
 
-func (c *installTestCard) FreeStorageBytes() (uint64, error) { return 4096, nil }
+func (c *installTestCard) FreeStorageBytes(context.Context) (uint64, error) { return 4096, nil }
 
-func (c *installTestCard) Download(ctx context.Context, _ string, o *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
+func (c *installTestCard) Download(ctx context.Context, _ *lpa.ActivationCode, o *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	c.downloads++
 	o.OnProgress(lpa.DownloadStageAuthenticateClient)
 	if err := o.Confirm(ctx, &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Sample"}, false); err != nil {
-		return app.InstallResult{}, err
+		return nil, err
 	}
 	code, err := o.GetConfirmationCode(ctx)
 	if err != nil {
-		return app.InstallResult{}, err
+		return nil, err
 	}
 	if code != "01234" {
-		return app.InstallResult{}, errors.New("incorrect operator code")
+		return nil, errors.New("incorrect operator code")
 	}
-	return app.InstallResult{Installed: true, NotificationPending: true}, lpa.ErrNotificationPending
+	return &lpa.ProfileResult{Installed: true}, &lpa.OperationError{Notification: errors.New("recipient offline")}
 }
 
 func (c *installTestCard) SendNotifications(context.Context) error { c.sends++; return nil }
@@ -44,12 +44,12 @@ func (c *installTestCard) DiscoverEvents(_ context.Context, host string, device 
 	}
 	return []sgp22.EventEntry{{Address: "nested.example", EventID: "first"}}, nil
 }
-func (c *installTestCard) ProcessEvent(_ context.Context, ev sgp22.EventEntry, _ *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22.EventEntry, app.InstallResult, error) {
+func (c *installTestCard) ProcessEvent(_ context.Context, ev sgp22.EventEntry, _ *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	c.processed = append(c.processed, ev.EventID)
 	if ev.EventID == "first" {
-		return []sgp22.EventEntry{{Address: "install.example", EventID: "second"}}, app.InstallResult{}, nil
+		return &lpa.ProfileResult{Events: []sgp22.EventEntry{{Address: "install.example", EventID: "second"}}}, nil
 	}
-	return nil, app.InstallResult{Installed: true}, nil
+	return &lpa.ProfileResult{Installed: true}, nil
 }
 
 // Execute commands the way the event loop does, with callbacks and keypresses
@@ -60,11 +60,15 @@ type installHarness struct {
 	msgs chan tea.Msg
 }
 
-func newInstallHarness(t *testing.T, card app.Session, discovery bool) *installHarness {
-	m := newModel(nil)
+func newInstallHarness(t *testing.T, card app.Session, operation installOperation) *installHarness {
+	m := newModel(t.Context(), nil)
 	m.busy = ""
 	m.conn.card = card
-	m.startInstall(discovery)
+	page := activationPage
+	if operation == discoveryOperation {
+		page = serverPage
+	}
+	m.startInstall(operation, page)
 	t.Cleanup(m.cancelInstall)
 	return &installHarness{t: t, m: m, msgs: make(chan tea.Msg, 16)}
 }
@@ -125,7 +129,7 @@ func (h *installHarness) begin() {
 }
 func TestInteractiveInstallAndPendingNotification(t *testing.T) {
 	card := &installTestCard{}
-	h := newInstallHarness(t, card, false)
+	h := newInstallHarness(t, card, downloadOperation)
 	h.begin()
 	h.until(consentPage)
 	if !strings.Contains(h.m.View().Content, "Travel") {
@@ -139,12 +143,12 @@ func TestInteractiveInstallAndPendingNotification(t *testing.T) {
 	}
 	h.key("enter")
 	h.until(outcomePage)
-	if !h.m.install.outcome.Installed || !h.m.install.outcome.NotificationPending || h.m.freeStorage == nil || *h.m.freeStorage != 4096 {
+	if !h.m.install.outcome.Installed || h.m.install.pendingNotification() == nil || h.m.freeStorage == nil || *h.m.freeStorage != 4096 {
 		t.Fatal(h.m.View().Content)
 	}
 	h.key("s")
 	h.until(outcomePage)
-	if card.downloads != 1 || card.sends != 1 || h.m.install.outcome.NotificationPending || strings.Contains(h.m.View().Content, "pending") {
+	if card.downloads != 1 || card.sends != 1 || h.m.install.failure != nil || strings.Contains(h.m.View().Content, "pending") {
 		t.Fatal(h.m.View().Content)
 	}
 }
@@ -154,7 +158,7 @@ func TestInteractiveInstallCancelAtConsent(t *testing.T) {
 		want error
 	}{{"n", lpa.ErrRejected}, {"esc", context.Canceled}} {
 		t.Run(scenario.key, func(t *testing.T) {
-			h := newInstallHarness(t, &installTestCard{}, false)
+			h := newInstallHarness(t, &installTestCard{}, downloadOperation)
 			h.begin()
 			h.until(consentPage)
 			h.key(scenario.key)
@@ -170,18 +174,57 @@ func TestInteractiveInstallCancelAtConsent(t *testing.T) {
 }
 
 func TestNotificationOutcomeKeepsDeliveryError(t *testing.T) {
-	h := newInstallHarness(t, &installTestCard{}, false)
-	h.m.install.outcome = app.InstallResult{Installed: true, NotificationPending: true}
-	h.m.install.failure = errors.Join(lpa.ErrNotificationPending, errors.New("recipient offline"))
+	h := newInstallHarness(t, &installTestCard{}, downloadOperation)
+	h.m.install.outcome.Installed = true
+	h.m.install.failure = &lpa.OperationError{Notification: errors.New("recipient offline")}
 	view := strings.ToLower(strings.Join(h.m.outcomeLines(80), "\n"))
 	if strings.Count(view, "notification pending") != 1 || !strings.Contains(view, "recipient offline") {
 		t.Fatal(view)
 	}
 }
 
+func TestUncertainInstallRefreshesProfiles(t *testing.T) {
+	m := newModel(t.Context(), nil)
+	m.target = app.Target{Device: app.Device{Driver: app.DriverCCID, Device: "reader"}}
+	m.install = &installFlow{page: outcomePage, failure: errors.Join(lpa.ErrStateUncertain, context.Canceled)}
+	if title := m.outcomeLines(80)[0]; !strings.Contains(title, "Card state unconfirmed") {
+		t.Fatalf("outcome title %q", title)
+	}
+	if cmd := m.installKey(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil || m.busy != openingCard || m.install != nil {
+		t.Fatalf("expected to reopen card, busy=%q", m.busy)
+	}
+}
+
 type waitingNotificationCard struct {
 	installTestCard
 	started chan struct{}
+}
+
+type failedRPMCard struct {
+	installTestCard
+	executionErr error
+	runs         int
+}
+
+func (card *failedRPMCard) RunRPM(context.Context, *lpa.ActivationCode, lpa.DeviceInfo, lpa.RPMOptions) ([]lpa.RPMResult, error) {
+	card.runs++
+	return []lpa.RPMResult{{}}, &lpa.OperationError{Execution: card.executionErr, Notification: errors.New("recipient offline")}
+}
+
+func TestResendPreservesRPMFailure(t *testing.T) {
+	card := &failedRPMCard{executionErr: errors.New("card declined RPM command")}
+	h := newInstallHarness(t, card, rpmOperation)
+	h.begin()
+	h.until(outcomePage)
+	if h.m.install.pendingNotification() == nil || !errors.Is(h.m.install.failure, card.executionErr) {
+		t.Fatal(h.m.View().Content)
+	}
+	h.key("s")
+	h.until(outcomePage)
+	if card.runs != 1 || card.sends != 1 || len(h.m.install.outcome.RPM) != 1 ||
+		!errors.Is(h.m.install.failure, card.executionErr) || errors.Is(h.m.install.failure, lpa.ErrNotificationPending) {
+		t.Fatal(h.m.View().Content)
+	}
 }
 
 func (c *waitingNotificationCard) SendNotifications(ctx context.Context) error {
@@ -192,9 +235,10 @@ func (c *waitingNotificationCard) SendNotifications(ctx context.Context) error {
 
 func TestCancelNotificationResend(t *testing.T) {
 	card := &waitingNotificationCard{started: make(chan struct{})}
-	h := newInstallHarness(t, card, false)
+	h := newInstallHarness(t, card, downloadOperation)
 	h.m.install.page = outcomePage
-	h.m.install.outcome = app.InstallResult{Installed: true, NotificationPending: true}
+	h.m.install.outcome.Installed = true
+	h.m.install.failure = &lpa.OperationError{Notification: errors.New("recipient offline")}
 	h.key("s")
 	select {
 	case <-card.started:
@@ -203,13 +247,13 @@ func TestCancelNotificationResend(t *testing.T) {
 	}
 	h.key("esc")
 	h.until(outcomePage)
-	if !h.m.install.outcome.NotificationPending {
+	if h.m.install.pendingNotification() == nil {
 		t.Fatal("canceled resend cleared the pending notification")
 	}
 }
 func TestInteractiveDiscoveryFollowsSelectedEvents(t *testing.T) {
 	card := &installTestCard{}
-	h := newInstallHarness(t, card, true)
+	h := newInstallHarness(t, card, discoveryOperation)
 	h.begin()
 	for _, id := range []string{"first", "second"} {
 		h.until(eventsPage)

@@ -21,7 +21,7 @@ func TestRPMSignedPartialFailure(t *testing.T) {
 	seq := bertlv.Universal.Constructed(16)
 	id := "988821436587092143f5"
 	cardID, _ := hex.DecodeString(id)
-	commands := []RPMCommand{{Action: "list", ICCID: sgp22.ICCID(cardID).String()}, {Action: "delete", ICCID: sgp22.ICCID(cardID).String()}, {Action: "enable"}}
+	commands := []RPMCommand{{Action: RPMList, ICCID: sgp22.ICCID(cardID).String()}, {Action: RPMDelete, ICCID: sgp22.ICCID(cardID).String()}, {Action: RPMEnable}}
 	notification := bertlv.NewChildren(c(47), value(p(0), "01"), value(p(1), "0001"), bertlv.NewValue(bertlv.Universal.Primitive(12), []byte("dp.example")))
 	listed := bertlv.NewChildren(seq, bertlv.NewChildren(c(45), bertlv.NewChildren(c(45), bertlv.NewChildren(c(0)))))
 	denied := bertlv.NewChildren(seq, value(sgp22.TagICCID, id), bertlv.NewChildren(c(51), value(p(0), "03")))

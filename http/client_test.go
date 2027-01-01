@@ -37,7 +37,7 @@ func TestRSPJSONBinding(t *testing.T) {
 			})
 			addr := &url.URL{Scheme: "https", Host: "test.example"}
 			client := Client{Client: &http.Client{Transport: rt}}
-			err := client.SendRequest(addr, struct{}{}, new(struct{}))
+			err := client.SendRequest(t.Context(), addr, struct{}{}, new(struct{}))
 			if (err == nil) != tc.ok {
 				t.Fatalf("got %v, want success=%t", err, tc.ok)
 			}
@@ -70,7 +70,7 @@ func TestNotificationAcknowledgement(t *testing.T) {
 			})
 			addr := &url.URL{Scheme: "https", Host: "test.example"}
 			client := Client{Client: &http.Client{Transport: rt}}
-			err := client.SendRequest(addr, struct{}{}, notificationResponse{})
+			err := client.SendRequest(t.Context(), addr, struct{}{}, notificationResponse{})
 			if (err == nil) != tc.ok {
 				t.Fatalf("got %v, want success=%t", err, tc.ok)
 			}

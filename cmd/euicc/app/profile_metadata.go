@@ -114,7 +114,7 @@ func profileMetadata(p *sgp22.ProfileInfo) *ProfileMetadata {
 }
 
 func ProfileFields(p Profile) []InfoField {
-	fields := []InfoField{{"ICCID", p.ICCID}, {"State", p.State}, {"Name", p.Name}, {"Nickname", p.Nickname}, {"Provider", p.Provider}, {"Class", p.Class}, {"ISD-P AID", p.ISDPAID}}
+	fields := []InfoField{{"ICCID", p.ICCID}, {"State", p.State.String()}, {"Name", p.Name}, {"Nickname", p.Nickname}, {"Provider", p.Provider}, {"Class", p.Class}, {"ISD-P AID", p.ISDPAID}}
 	if p.Port != nil {
 		fields = append(fields, InfoField{"eSIM port", fmt.Sprint(*p.Port)})
 	}

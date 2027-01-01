@@ -40,15 +40,15 @@ func NewQMI(options ...Option) (*QMI, error) {
 }
 
 // Connect opens the QMI transport and activates the configured slot.
-func (q *QMI) Connect() error {
+func (q *QMI) Connect(parent context.Context) error {
 	if q.closed {
 		return errors.New("smart card channel is closed")
 	}
 	if q.reader != nil {
-		return q.channel.Connect()
+		return q.channel.Connect(parent)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), q.timeout)
+	ctx, cancel := context.WithTimeout(parent, q.timeout)
 	defer cancel()
 	var accessOption wwanqmi.Option
 	switch q.access {
@@ -72,7 +72,7 @@ func (q *QMI) Connect() error {
 		return errors.Join(err, closeErr)
 	}
 	q.reader = reader
-	if err := q.channel.Connect(); err != nil {
+	if err := q.channel.Connect(parent); err != nil {
 		return errors.Join(err, q.releaseReader())
 	}
 	return nil

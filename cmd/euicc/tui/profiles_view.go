@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func (m *model) profilePane(width, height int) []string {
@@ -19,9 +20,9 @@ func (m *model) profilePane(width, height int) []string {
 	case detailScreen:
 		return m.infoPane(width, height)
 	case renameScreen:
-		lines = []string{m.paint("title", profileName(m.detail))}
+		lines = []string{m.paint(styleTitle, profileName(m.detail))}
 		lines = append(lines, m.field("ICCID", m.detail.ICCID, width)...)
-		lines = append(lines, "", m.paint("accent", "New nickname"), m.inputLine(clean(m.input), width))
+		lines = append(lines, "", m.paint(styleAccent, "New nickname"), m.inputLine(clean(m.input), width))
 	case confirmScreen:
 		lines = m.profileConfirmation(width)
 	}
@@ -36,21 +37,21 @@ func profileName(p app.Profile) string {
 	return clean(cmp.Or(p.Nickname, p.Name, shorten(p.ICCID), "Unnamed profile"))
 }
 
-func profileState(state string) string {
+func profileState(state sgp22.ProfileState) string {
 	switch state {
-	case "enabled":
+	case sgp22.ProfileEnabled:
 		return "● Enabled"
-	case "disabled":
+	case sgp22.ProfileDisabled:
 		return "○ Disabled"
 	default:
 		return "· Unknown"
 	}
 }
 
-func (m *model) stateLabel(state string) string {
-	role := "muted"
-	if state == "enabled" {
-		role = "good"
+func (m *model) stateLabel(state sgp22.ProfileState) string {
+	role := styleMuted
+	if state == sgp22.ProfileEnabled {
+		role = styleGood
 	}
 	return m.paint(role, profileState(state))
 }
@@ -63,7 +64,7 @@ func (m *model) profileBrowser(width, height int) []string {
 		rows, cursor = m.matchingProfiles(m.input), 0
 		lines = append(lines, m.inputLine(clean(m.input), width))
 	case m.filter != "":
-		lines = append(lines, m.paint("accent", "Filter  ")+clip(clean(m.filter), max(1, width-8)))
+		lines = append(lines, m.paint(styleAccent, "Filter  ")+clip(clean(m.filter), max(1, width-8)))
 	}
 
 	if m.stale || m.busy == openingCard {
@@ -74,7 +75,7 @@ func (m *model) profileBrowser(width, height int) []string {
 		if len(m.profiles) > 0 {
 			message = "No matching profiles."
 		}
-		lines = append(lines, m.paint("muted", message))
+		lines = append(lines, m.paint(styleMuted, message))
 		return lines[:min(height, len(lines))]
 	}
 
@@ -91,7 +92,7 @@ func (m *model) profileBrowser(width, height int) []string {
 
 	enabled := 0
 	for _, p := range m.profiles {
-		if p.State == "enabled" {
+		if p.State == sgp22.ProfileEnabled {
 			enabled++
 		}
 	}
@@ -101,10 +102,10 @@ func (m *model) profileBrowser(width, height int) []string {
 	}
 	list := []string{}
 	if area >= 4 {
-		list = append(list, m.paint("title", summary), "")
+		list = append(list, m.paint(styleTitle, summary), "")
 	}
 	if area >= 3 && listWidth >= 22 {
-		list = append(list, m.paint("muted", profileColumns(listWidth, "", "PROFILE", "STATE", "PROVIDER", "ICCID", split)))
+		list = append(list, m.paint(styleMuted, profileColumns(listWidth, "", "PROFILE", "STATE", "PROVIDER", "ICCID", split)))
 	}
 
 	first, last := window(len(rows), cursor, area-len(list))
@@ -122,7 +123,7 @@ func (m *model) profileBrowser(width, height int) []string {
 		}
 		row := profileColumns(listWidth, marker, name, state, clean(p.Provider), shorten(p.ICCID), split)
 		if i == cursor {
-			row = m.paint("selected", fit(row, listWidth))
+			row = m.paint(styleSelected, fit(row, listWidth))
 		}
 		list = append(list, row)
 	}
@@ -141,7 +142,7 @@ func (m *model) profileBrowser(width, height int) []string {
 		if i < len(preview) {
 			right = preview[i]
 		}
-		lines = append(lines, fit(left, listWidth)+m.paint("rule", " │ ")+clip(right, rightWidth))
+		lines = append(lines, fit(left, listWidth)+m.paint(styleRule, " │ ")+clip(right, rightWidth))
 	}
 	return lines
 }
@@ -174,22 +175,22 @@ func profileColumns(width int, marker, name, state, provider, id string, split b
 }
 
 func (m *model) profileConfirmation(width int) []string {
-	title, role := "Enable this profile?", "accent"
+	title, role := "Enable this profile?", styleAccent
 	switch m.action {
-	case "delete":
-		title, role = "Permanently delete this profile?", "danger"
+	case deleteAction:
+		title, role = "Permanently delete this profile?", styleDanger
 		if m.deleteConfirmed {
 			title = "Confirm permanent removal from this card?"
 		}
-	case "disable":
-		title, role = "Disable this profile?", "warn"
+	case disableAction:
+		title, role = "Disable this profile?", styleWarn
 	}
-	lines := []string{m.paint(role, title), m.paint("title", profileName(m.detail))}
+	lines := []string{m.paint(role, title), m.paint(styleTitle, profileName(m.detail))}
 	lines = append(lines, m.field("ICCID", m.detail.ICCID, width)...)
-	if m.action == "enable" {
+	if m.action == enableAction {
 		for _, p := range m.profiles {
-			if p.State == "enabled" && p.ICCID != m.detail.ICCID {
-				lines = append(lines, m.paint("muted", "Currently enabled")+"  "+profileName(p))
+			if p.State == sgp22.ProfileEnabled && p.ICCID != m.detail.ICCID {
+				lines = append(lines, m.paint(styleMuted, "Currently enabled")+"  "+profileName(p))
 				lines = append(lines, m.field("ICCID", p.ICCID, width)...)
 			}
 		}

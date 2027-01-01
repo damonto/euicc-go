@@ -55,12 +55,12 @@ func (r *VerifySmdsResponseResult) Valid() error {
 }
 
 // DecodeEventList is used only after the eUICC verifies the signature and transaction.
-func DecodeEventList(signed *bertlv.TLV) ([]*sgp22.EventEntry, error) {
+func DecodeEventList(signed *bertlv.TLV) ([]sgp22.EventEntry, error) {
 	list := signed.Select(bertlv.ContextSpecific.Constructed(0), bertlv.ContextSpecific.Constructed(1))
 	if list == nil {
 		return nil, sgp22.ErrUnexpectedTag
 	}
-	entries := make([]*sgp22.EventEntry, 0, len(list.Children))
+	entries := make([]sgp22.EventEntry, 0, len(list.Children))
 	for _, record := range list.Children {
 		if !record.Tag.Equal(bertlv.Universal.Constructed(16)) || len(record.Children) < 3 {
 			return nil, sgp22.ErrUnexpectedTag
@@ -69,17 +69,17 @@ func DecodeEventList(signed *bertlv.TLV) ([]*sgp22.EventEntry, error) {
 		if !id.Tag.Equal(bertlv.Universal.Primitive(12)) || !addr.Tag.Equal(id.Tag) || !typ.Tag.Equal(bertlv.Universal.Primitive(2)) || !utf8.Valid(id.Value) || len(id.Value) == 0 {
 			return nil, sgp22.ErrUnexpectedTag
 		}
-		e := &sgp22.EventEntry{EventID: string(id.Value), Address: string(addr.Value)}
-		if err := typ.UnmarshalValue(primitive.UnmarshalInt(&e.EventType)); err != nil {
+		event := sgp22.EventEntry{EventID: string(id.Value), Address: string(addr.Value)}
+		if err := typ.UnmarshalValue(primitive.UnmarshalInt(&event.EventType)); err != nil {
 			return nil, err
 		}
-		if e.EventType != 1 && e.EventType != 2 {
+		if event.EventType != sgp22.EventDownload && event.EventType != sgp22.EventRPM {
 			return nil, errors.New("unsupported SM-DS event type")
 		}
-		if err := decodeEventFields(e, record.Children[3:]); err != nil {
+		if err := decodeEventFields(&event, record.Children[3:]); err != nil {
 			return nil, err
 		}
-		entries = append(entries, e)
+		entries = append(entries, event)
 	}
 	return entries, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	wire "github.com/damonto/euicc-go/bertlv/primitive"
+	"github.com/damonto/euicc-go/driver"
 	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/sgp22"
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
@@ -18,13 +19,13 @@ import (
 )
 
 type RPMOptions struct {
-	Device     DeviceInfo
 	TargetPort *byte
 	Confirm    func(context.Context, []RPMCommand) error
 }
 
 type RPMCommand struct {
-	Action, ICCID     string
+	Action            RPMAction
+	ICCID             string
 	ProfileOwnerOID   string
 	RequestedTags     []bertlv.Tag
 	MetadataUpdates   []RPMMetadataUpdate
@@ -41,13 +42,13 @@ type RPMResult struct {
 }
 
 // RunRPM retrieves and executes successive packages while the managing SM-DP+ indicates rpmPending.
-func (c Client) RunRPM(ctx context.Context, ac *ActivationCode, opts RPMOptions) ([]RPMResult, error) {
+func (c *Client) RunRPM(ctx context.Context, ac *ActivationCode, device DeviceInfo, opts RPMOptions) ([]RPMResult, error) {
 	if err := c.requireV3(ctx); err != nil {
 		return nil, err
 	}
 	if ac == nil {
 		var err error
-		ac, err = c.defaultActivationCode()
+		ac, err = c.defaultActivationCode(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -57,7 +58,6 @@ func (c Client) RunRPM(ctx context.Context, ac *ActivationCode, opts RPMOptions)
 	}
 	address := *ac.SMDP
 	oid := ac.OID
-	c.HTTP = c.HTTP.WithContext(ctx)
 	var results []RPMResult
 	indicator := ac.CIIndicator
 	matching := ac.MatchingID
@@ -65,17 +65,17 @@ func (c Client) RunRPM(ctx context.Context, ac *ActivationCode, opts RPMOptions)
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		req, err := c.authenticationRequest(&address, oid, matching, opts.Device, indicator)
+		req, err := c.authenticationRequest(ctx, &address, oid, matching, device, indicator)
 		if err != nil {
 			return results, err
 		}
-		req.Operation = 2
+		req.Operation = sgp22v3.OperationRPM
 		source := uint64(0)
 		if matching != "" {
 			source = 1
 		}
 		req.MatchingIDSource = bertlv.NewValue(bertlv.ContextSpecific.Primitive(source), nil)
-		response, err := req.authenticate()
+		response, err := req.authenticate(ctx)
 		if err != nil {
 			return results, err
 		}
@@ -102,7 +102,7 @@ func rpmCommands(pkg *bertlv.TLV) ([]RPMCommand, error) {
 	if len(raw) > 1061 {
 		return nil, errors.New("oversize RPM package")
 	}
-	names := []string{"", "enable", "disable", "delete", "list", "updateMetadata", "contactPCMP"}
+	actions := [...]RPMAction{RPMEnable, RPMDisable, RPMDelete, RPMList, RPMUpdateMetadata, RPMContactPCMP}
 	var commands []RPMCommand
 	var enabled, disabled bool
 	for index, seq := range pkg.Children {
@@ -119,31 +119,29 @@ func rpmCommands(pkg *bertlv.TLV) ([]RPMCommand, error) {
 			return nil, sgp22.ErrUnexpectedTag
 		}
 		detail := fields[0]
-		kind := 0
-		for i := 1; i < len(names); i++ {
-			if hasTag(detail, bertlv.ContextSpecific.Constructed(uint64(i))) {
-				kind = i
+		for index, action := range actions {
+			if hasTag(detail, bertlv.ContextSpecific.Constructed(uint64(index+1))) {
+				cmd.Action = action
 				break
 			}
 		}
-		if kind == 0 {
+		if cmd.Action == "" {
 			return nil, sgp22.ErrUnexpectedTag
 		}
-		if kind == 6 && index != len(pkg.Children)-1 {
+		if cmd.Action == RPMContactPCMP && index != len(pkg.Children)-1 {
 			return nil, errors.New("another RPM command follows Contact PCMP")
 		}
-		cmd.Action = names[kind]
-		cmd.Strong = kind == 3
-		if err := cmd.decodeDetails(kind, detail.Children); err != nil {
+		cmd.Strong = cmd.Action == RPMDelete
+		if err := cmd.decodeDetails(detail.Children); err != nil {
 			return nil, err
 		}
-		if kind == 1 {
+		switch cmd.Action {
+		case RPMEnable:
 			if enabled {
 				return nil, errors.New("multiple RPM enable commands")
 			}
 			enabled = true
-		}
-		if kind == 2 {
+		case RPMDisable:
 			if enabled || disabled {
 				return nil, errors.New("RPM disable out of order")
 			}
@@ -155,19 +153,18 @@ func rpmCommands(pkg *bertlv.TLV) ([]RPMCommand, error) {
 }
 
 var errLPRUnsupported = errors.New("LPA proxy unavailable")
-var ErrStateUncertain = errors.New("card operation outcome uncertain; check card state and pending notifications")
 
 // executeRPM returns the CI indicator for the next RPM session when one is pending.
 func (session *authenticatedSession) executeRPM(ctx context.Context, opts RPMOptions) (*RPMResult, string, error) {
 	authorization, ok := session.operation.(rpmAuthorization)
 	if !ok {
-		return nil, "", session.cancel(sgp22v3.CancelSessionReasonSessionAborted, errors.New("expected RPM package"))
+		return nil, "", session.cancel(ctx, sgp22v3.CancelSessionReasonSessionAborted, errors.New("expected RPM package"))
 	}
 	signed := authorization.signed
 	packages := signed.Find(bertlv.ContextSpecific.Constructed(1))
 	pending := signed.Find(bertlv.ContextSpecific.Primitive(2))
 	if len(packages) != 1 || len(pending) > 1 || len(pending) == 1 && len(pending[0].Value) != 0 {
-		return nil, "", session.cancel(sgp22v3.CancelSessionReasonInvalidRPMPackage, errors.New("invalid signed RPM package fields"))
+		return nil, "", session.cancel(ctx, sgp22v3.CancelSessionReasonInvalidRPMPackage, errors.New("invalid signed RPM package fields"))
 	}
 	commands, err := rpmCommands(packages[0])
 	if err != nil {
@@ -175,7 +172,7 @@ func (session *authenticatedSession) executeRPM(ctx context.Context, opts RPMOpt
 		if errors.Is(err, errLPRUnsupported) {
 			reason = sgp22v3.CancelSessionReasonLPRNotSupported
 		}
-		return nil, "", session.cancel(reason, err)
+		return nil, "", session.cancel(ctx, reason, err)
 	}
 	for i, cmd := range commands {
 		if cmd.ICCID == "" {
@@ -183,78 +180,90 @@ func (session *authenticatedSession) executeRPM(ctx context.Context, opts RPMOpt
 		}
 		id, err := sgp22.NewICCID(cmd.ICCID)
 		if err != nil {
-			return nil, "", session.cancel(sgp22v3.CancelSessionReasonInvalidRPMPackage, err)
+			return nil, "", session.cancel(ctx, sgp22v3.CancelSessionReasonInvalidRPMPackage, err)
 		}
-		profile, err := session.client.selectedProfile(id, sgp22.TagProfilePolicyRules)
+		profile, err := session.client.selectedProfile(ctx, id, sgp22.TagProfilePolicyRules)
 		if errors.Is(err, sgp22.ErrICCIDNotFound) {
 			continue
 		}
 		if err != nil {
-			return nil, "", session.cancel(sgp22.CancelSessionReasonUndefined, err)
+			return nil, "", session.cancel(ctx, sgp22.CancelSessionReasonUndefined, err)
 		}
 		commands[i].ProfileName = profile.ProfileName
 		commands[i].Policy = profile.ProfilePolicyRules
 	}
 	if opts.Confirm == nil {
-		return nil, "", session.cancel(sgp22.CancelSessionReasonEndUserRejection, ErrRejected)
+		return nil, "", session.cancel(ctx, sgp22.CancelSessionReasonEndUserRejection, ErrRejected)
 	}
 	if err := opts.Confirm(ctx, slices.Clone(commands)); err != nil {
-		return nil, "", session.cancel(downloadCancelReason(err), err)
+		return nil, "", session.cancel(ctx, downloadCancelReason(err), err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", session.cancel(downloadCancelReason(err), err)
+		return nil, "", session.cancel(ctx, downloadCancelReason(err), err)
 	}
 	cardReq := bertlv.NewChildren(bertlv.ContextSpecific.Constructed(68), signed, authorization.signature)
 	// A preceding disable selects the newly vacated port for the enable.
 	if opts.TargetPort != nil && rpmSelectsPort(commands) {
 		mode, highest, _ := session.client.portConfiguration()
 		if *opts.TargetPort > highest || mode != iso7816.MEPA1 && mode != iso7816.MEPB || mode == iso7816.MEPA1 && *opts.TargetPort == 0 {
-			return nil, "", session.cancel(sgp22v3.CancelSessionReasonSessionAborted, iso7816.ErrPortUnavailable)
+			return nil, "", session.cancel(ctx, sgp22v3.CancelSessionReasonSessionAborted, iso7816.ErrPortUnavailable)
 		}
 		cardReq.Children = append(cardReq.Children, bertlv.NewValue(bertlv.Universal.Primitive(2), []byte{*opts.TargetPort}))
 	}
-	result, err := session.client.managementAPDU(cardReq)
+	result, err := session.client.managementAPDU(ctx, cardReq)
 	if err != nil {
+		err = cardWriteError(err)
+		if errors.Is(err, ErrStateUncertain) {
+			return nil, "", err
+		}
 		var status apdu.StatusError
 		if errors.As(err, &status) {
-			return nil, "", session.cancel(sgp22v3.CancelSessionReasonLoadRPMPackageError, err)
+			return nil, "", session.cancel(ctx, sgp22v3.CancelSessionReasonLoadRPMPackageError, err)
 		}
-		return nil, "", errors.Join(ErrStateUncertain, err)
+		if errors.Is(err, driver.ErrCommandNotSent) {
+			return nil, "", session.cancel(ctx, downloadCancelReason(err), err)
+		}
+		return nil, "", err
 	}
 	out, n, executionErr := decodeRPMResult(result, session.id, commands)
 	if n == nil {
-		return out, "", executionErr
+		return out, "", OperationError{Execution: cardWriteError(executionErr)}.err()
 	}
 	if !strings.EqualFold(n.Notification.Address, session.address.Host) {
-		return out, "", errors.New("RPM notification recipient mismatch")
+		return out, "", &OperationError{Execution: errors.Join(ErrStateUncertain, executionErr, errors.New("RPM notification recipient mismatch"))}
 	}
-	if err = session.client.deliverNotifications(n); err != nil {
-		return out, "", errors.Join(executionErr, ErrNotificationPending, err)
+	failures := OperationError{Execution: executionErr}
+	if err = session.client.deliverNotifications(ctx, n); err != nil {
+		failures.Notification = err
+		return out, "", failures.err()
 	}
 	if len(pending) == 1 {
-		return out, authorization.pendingCI, executionErr
+		return out, authorization.pendingCI, failures.err()
 	}
-	return out, "", executionErr
+	return out, "", failures.err()
 }
 
 func rpmSelectsPort(commands []RPMCommand) bool {
 	for _, cmd := range commands {
 		switch cmd.Action {
-		case "disable":
+		case RPMDisable:
 			return false
-		case "enable":
+		case RPMEnable:
 			return true
 		}
 	}
 	return false
 }
 
-func (c *Client) managementAPDU(request *bertlv.TLV) (*bertlv.TLV, error) {
+func (c *Client) managementAPDU(ctx context.Context, request *bertlv.TLV) (*bertlv.TLV, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(driver.ErrCommandNotSent, err)
+	}
 	raw, err := request.Bytes()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(driver.ErrCommandNotSent, err)
 	}
-	data, err := c.APDU.TransmitRaw(raw)
+	data, err := c.APDU.TransmitRaw(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -280,9 +289,9 @@ func checkedID(signed *bertlv.TLV, id []byte) bool {
 	return field != nil && len(id) > 0 && bytes.Equal(id, field.Value)
 }
 
-func (c *Client) managementAuth(address string, allowed []byte, device DeviceInfo, kind authenticationContext, iccid sgp22.ICCID, eid, tac []byte) (*authenticatedSession, error) {
+func (c *Client) managementAuth(ctx context.Context, address string, allowed []byte, device DeviceInfo, kind sgp22v3.AuthenticationContext, iccid sgp22.ICCID, eid, tac []byte) (*authenticatedSession, error) {
 	u := &url.URL{Scheme: "https", Host: address}
-	req, err := c.authenticationRequest(u, "", "", device, strings.ToUpper(hex.EncodeToString(allowed)))
+	req, err := c.authenticationRequest(ctx, u, "", "", device, strings.ToUpper(hex.EncodeToString(allowed)))
 	if err != nil {
 		return nil, err
 	}
@@ -290,5 +299,5 @@ func (c *Client) managementAuth(address string, allowed []byte, device DeviceInf
 	req.ICCID = iccid
 	req.TargetEID = eid
 	req.TargetTAC = tac
-	return req.authenticate()
+	return req.authenticate(ctx)
 }

@@ -130,6 +130,24 @@ func (state ProfileState) String() string {
 	return "unknown"
 }
 
+func (state ProfileState) MarshalText() ([]byte, error) {
+	return []byte(state.String()), nil
+}
+
+func (state *ProfileState) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case ProfileDisabled.String():
+		*state = ProfileDisabled
+	case ProfileEnabled.String():
+		*state = ProfileEnabled
+	case ProfileStateUnknown.String():
+		*state = ProfileStateUnknown
+	default:
+		return errors.New("unknown profile state")
+	}
+	return nil
+}
+
 type ProfileIcon []byte
 
 func (p ProfileIcon) Valid() bool    { return len(p.FileType()) > 0 }

@@ -212,7 +212,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 				logicalChannel: 1,
 				responses:      [][]byte{{0x90, 0x00}},
 			}
-			tx, err := NewTransmitter(discardLogger(), channel, []byte{0xA0}, 254)
+			tx, err := NewTransmitter(t.Context(), discardLogger(), channel, []byte{0xA0}, 254)
 			if err != nil {
 				t.Fatalf("NewTransmitter() error = %v", err)
 			}
@@ -224,7 +224,7 @@ func TestTransmitterBuildsRecordedES10APDUs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("TLV.Bytes() error = %v", err)
 			}
-			if _, err := tx.TransmitRaw(encoded); err != nil {
+			if _, err := tx.TransmitRaw(t.Context(), encoded); err != nil {
 				t.Fatalf("TransmitRaw() error = %v", err)
 			}
 			if got := hex.EncodeToString(channel.requests[0]); got != lowerHex(tt.apdu) {
@@ -250,13 +250,13 @@ func TestTransmitRetainsCardInfoResponseData(t *testing.T) {
 		logicalChannel: 1,
 		responses:      [][]byte{append(bytes.Clone(want), 0x90, 0x00)},
 	}
-	tx, err := NewTransmitter(discardLogger(), channel, nil, 255)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 255)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Close()
 	var info sgp22v3.EUICCInfo1
-	if err := tx.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
+	if err := tx.Transmit(t.Context(), &sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(info.ResponseData, want) || info.LowestSVN.String() != "2.5.0" {

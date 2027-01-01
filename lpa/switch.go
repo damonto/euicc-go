@@ -58,7 +58,7 @@ func (c *Client) SwitchProfile(ctx context.Context, enable bool, identifier any,
 	default:
 		return nil, iso7816.ErrPortUnavailable
 	}
-	resp, err := sgp22.InvokeAPDU(c.APDU, &req)
+	resp, err := invokeCardWrite(ctx, c.APDU, &req)
 	if err != nil {
 		return nil, err
 	}

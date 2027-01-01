@@ -19,6 +19,30 @@ const (
 
 var ErrPortUnavailable = errors.New("eSIM port unavailable")
 
+func (mode MEPMode) String() string {
+	switch mode {
+	case SEP:
+		return "sep"
+	case MEPA1:
+		return "a1"
+	case MEPA2:
+		return "a2"
+	case MEPB:
+		return "b"
+	default:
+		return fmt.Sprintf("MEPMode(%d)", byte(mode))
+	}
+}
+
+func ParseMEPMode(value string) (MEPMode, error) {
+	for _, mode := range [...]MEPMode{SEP, MEPA1, MEPA2, MEPB} {
+		if mode.String() == value {
+			return mode, nil
+		}
+	}
+	return SEP, fmt.Errorf("%w: unknown mode %q", ErrPortUnavailable, value)
+}
+
 type portConfiguration struct {
 	mode             MEPMode
 	highest, command byte
@@ -153,7 +177,7 @@ func (c *Channel) portAPDU(ctx context.Context, cmd []byte) ([]byte, error) {
 
 // handleRefresh services the short Profile State Change and LSI command
 // encodings on the basic channel of the negotiated eSIM port.
-func (c *Channel) handleRefresh(ctx context.Context, le byte) (err error) {
+func (c *Channel) handleRefresh(ctx context.Context, le byte) (resultErr error) {
 	p := c.ports
 	onTarget := false
 	for {
@@ -183,10 +207,17 @@ func (c *Channel) handleRefresh(ctx context.Context, le byte) (err error) {
 			}
 			return c.initializePort(ctx)
 		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+			defer cancel()
+			if restoreErr := c.selectPort(cleanup, p.command); restoreErr != nil {
+				c.channel = 0
+				resultErr = errors.Join(resultErr, restoreErr, c.Disconnect())
+			}
+		}()
 		if err := c.selectPort(ctx, raw[13]); err != nil {
 			return err
 		}
-		defer func() { err = errors.Join(err, c.selectPort(ctx, p.command)) }()
 		// Query the selected port for the pending proactive command and use
 		// its announced length for FETCH, including on a T=0 reader.
 		status, err := c.tx.Transmit(ctx, []byte{0x80, 0xf2, 0, 0x0c})

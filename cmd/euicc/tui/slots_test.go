@@ -28,7 +28,7 @@ func scanSlots(t *testing.T, slots []int, err error) (*model, *slotBackend) {
 		testBackend: testBackend{devices: []app.Device{device}, card: &testCard{}},
 		slots:       slots, errSlots: err,
 	}
-	m := newModel(b)
+	m := newModel(t.Context(), b)
 	t.Cleanup(m.cancel)
 	drain(m, m.Init())
 	return m, b

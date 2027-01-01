@@ -1,28 +1,33 @@
 package lpa
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestOptionsNormalizeRejectsNil(t *testing.T) {
 	var opts *Options
 	if err := opts.Normalize(); err == nil {
 		t.Error("Options.Normalize() error = nil for nil options")
 	}
-	if _, err := New(nil); err == nil {
+	if _, err := New(t.Context(), nil); err == nil {
 		t.Error("New(nil) error = nil")
 	}
 }
 
 type optionsChannel struct{ connected bool }
 
-func (c *optionsChannel) Connect() error {
+func (c *optionsChannel) Connect(context.Context) error {
 	c.connected = true
 	return nil
 }
 
-func (*optionsChannel) Disconnect() error                       { return nil }
-func (*optionsChannel) OpenLogicalChannel([]byte) (byte, error) { return 1, nil }
-func (*optionsChannel) CloseLogicalChannel(byte) error          { return nil }
-func (*optionsChannel) Transmit([]byte) ([]byte, error)         { panic("unexpected APDU during New") }
+func (*optionsChannel) Disconnect() error                                        { return nil }
+func (*optionsChannel) OpenLogicalChannel(context.Context, []byte) (byte, error) { return 1, nil }
+func (*optionsChannel) CloseLogicalChannel(byte) error                           { return nil }
+func (*optionsChannel) Transmit(context.Context, []byte) ([]byte, error) {
+	panic("unexpected APDU during New")
+}
 
 func TestNewRSPVersion(t *testing.T) {
 	for _, tc := range []struct {
@@ -36,7 +41,7 @@ func TestNewRSPVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.opts.Channel = new(optionsChannel)
-			client, err := New(&tc.opts)
+			client, err := New(t.Context(), &tc.opts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -51,7 +56,7 @@ func TestNewRSPVersion(t *testing.T) {
 
 func TestNewRejectsUnknownVersionBeforeConnect(t *testing.T) {
 	channel := new(optionsChannel)
-	client, err := New(&Options{Version: Version(255), Channel: channel})
+	client, err := New(t.Context(), &Options{Version: Version(255), Channel: channel})
 	if err == nil || client != nil || channel.connected {
 		t.Fatalf("client = %v, error = %v, connected = %t", client, err, channel.connected)
 	}

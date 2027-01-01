@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/damonto/euicc-go/sgp22"
 	modemqmi "github.com/damonto/wwan-go/modem/qmi"
 	"github.com/damonto/wwan-go/qcom"
 	"github.com/damonto/wwan-go/qcom/idl/ctl"
@@ -101,9 +102,9 @@ func TestPreviewUsesOnlyReportedActiveSlot(t *testing.T) {
 
 func TestActiveProfilesKeepEnabledProfilesAndSlot(t *testing.T) {
 	profiles := []Profile{
-		{Name: "Dormant", State: "disabled"}, {Name: "Unknown", State: "unknown"},
-		{Name: "Home", Nickname: "Personal", Provider: "Example", ICCID: "001", State: "enabled"},
-		{Name: "Work", State: "enabled"},
+		{Name: "Dormant", State: sgp22.ProfileDisabled}, {Name: "Unknown", State: sgp22.ProfileStateUnknown},
+		{Name: "Home", Nickname: "Personal", Provider: "Example", ICCID: "001", State: sgp22.ProfileEnabled},
+		{Name: "Work", State: sgp22.ProfileEnabled},
 	}
 	active := activeProfiles(profiles, 2)
 	if len(active) != 2 || active[0].Summary() != "Slot 2 · Personal · Home · Example · 001" || active[1].Slot != 2 || active[1].Name != "Work" {

@@ -11,7 +11,7 @@ import (
 
 func TestScrollProfileDetails(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	m.screen, m.busy, m.width, m.height = detailScreen, "", 18, 10
 	m.detail = app.Profile{ICCID: "89012345678901234567", Name: "Home", ISDPAID: strings.Repeat("0123", 20) + "ABCD"}
 	begin := m.View().Content

@@ -27,7 +27,7 @@ func TestMEPRefreshUsesTargetPortAndRestoresCommandPort(t *testing.T) {
 				ok, ok, ok, ok,
 			}}
 			c := NewChannel(fake, WithMEP(test.mode, 2, test.command))
-			got, err := c.Transmit([]byte{0x81, 0xc0, 0, 0, 3})
+			got, err := c.Transmit(t.Context(), []byte{0x81, 0xc0, 0, 0, 3})
 			if err != nil || !bytes.Equal(got, []byte{0xbf, 0x31, 0, 0x90, 0}) {
 				t.Fatalf("reply %x: %v", got, err)
 			}
@@ -50,8 +50,61 @@ func TestMEPRefreshUsesTargetPortAndRestoresCommandPort(t *testing.T) {
 
 func TestConfigureRequiresReturnedHighestLSI(t *testing.T) {
 	fake := &fakeTransmitter{responses: [][]byte{{0x90, 2, 3, 3, 0x91, 1, 1, 0x90, 0}}}
-	if err := NewChannel(fake, WithMEP(MEPB, 3, 0)).Connect(); err == nil {
+	if err := NewChannel(fake, WithMEP(MEPB, 3, 0)).Connect(t.Context()); err == nil {
 		t.Fatal("accepted incomplete configuration")
+	}
+}
+
+func TestMEPRestoresCommandPortAfterCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		loseReply   bool
+		failRestore bool
+	}{
+		{name: "after selecting target"},
+		{name: "while selecting target", loseReply: true},
+		{name: "command port unavailable", failRestore: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			transport := &fakeTransmitter{}
+			restored := false
+			transport.transmit = func(requestCtx context.Context, command []byte) ([]byte, error) {
+				if err := requestCtx.Err(); err != nil {
+					return nil, err
+				}
+				switch command[1] {
+				case 0xc0:
+					return []byte{0x91, 14}, nil
+				case 0x12:
+					return []byte{0xd0, 12, 0x81, 3, 5, 0x79, 0, 0x82, 2, 0x81, 0x82, 0x92, 1, 2, 0x90, 0}, nil
+				case 0x14:
+				case 0x7c:
+					switch command[3] {
+					case 2:
+						cancel()
+						if test.loseReply {
+							return nil, ctx.Err()
+						}
+					case 0:
+						if test.failRestore {
+							return nil, ErrPortUnavailable
+						}
+						restored = true
+					}
+				default:
+					t.Fatalf("unexpected APDU %x", command)
+				}
+				return []byte{0x90, 0}, nil
+			}
+			channel := NewChannel(transport, WithMEP(MEPA1, 2, 0))
+			_, err := channel.Transmit(ctx, []byte{0x81, 0xc0, 0, 0, 3})
+			if !errors.Is(err, context.Canceled) || restored == test.failRestore ||
+				transport.closed != test.failRestore || errors.Is(err, ErrPortUnavailable) != test.failRestore {
+				t.Fatalf("restored=%t closed=%t err=%v", restored, transport.closed, err)
+			}
+		})
 	}
 }
 
@@ -85,7 +138,7 @@ func TestConfigureLSIOnRetainedActivation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &exclusiveReader{fakeTransmitter: fakeTransmitter{responses: tc.responses}, resetError: tc.resetError}
-			err := NewChannel(r, WithMEP(MEPA1, 1, 0)).Connect()
+			err := NewChannel(r, WithMEP(MEPA1, 1, 0)).Connect(t.Context())
 			if (err != nil) != tc.wantErr || r.resets != tc.wantResets || len(r.responses) != 0 {
 				t.Fatalf("Connect() = %v, resets = %d, unused APDUs = %d", err, r.resets, len(r.responses))
 			}

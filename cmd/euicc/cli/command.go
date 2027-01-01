@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 )
@@ -58,24 +59,51 @@ Options:
   -h, --help           Show this help
 `
 
+type commandName string
+
+const (
+	cmdDeviceList       commandName = "device list"
+	cmdCardInfo         commandName = "card info"
+	cmdCardSetDefault   commandName = "card set-default"
+	cmdCardClearDefault commandName = "card clear-default"
+	cmdCardReset        commandName = "card reset"
+	cmdProfileList      commandName = "profile list"
+	cmdProfileShow      commandName = "profile show"
+	cmdProfileEnable    commandName = "profile enable"
+	cmdProfileDisable   commandName = "profile disable"
+	cmdProfileUpdate    commandName = "profile update"
+	cmdProfileTransfer  commandName = "profile transfer"
+	cmdProfileRecover   commandName = "profile recover"
+	cmdProfileRename    commandName = "profile rename"
+	cmdProfileDelete    commandName = "profile delete"
+	cmdProfileDownload  commandName = "profile download"
+	cmdRpmRun           commandName = "rpm run"
+	cmdNotificationList commandName = "notification list"
+	cmdNotificationSend commandName = "notification send"
+	cmdDiscoveryList    commandName = "discovery list"
+	cmdDiscoveryProcess commandName = "discovery process"
+)
+
 // Command describes a validated invocation of the terminal or one subcommand.
 type Command struct {
-	name                             string
-	version                          lpa.Version
-	driver, device, testCI           string
-	slot, port                       int
-	mep                              string
-	iccid                            string
-	transferIDs                      []string
-	targetEID, targetTAC             string
-	nickname                         string
-	allowedCI                        []byte
-	reset                            sgp22.EuiccMemoryResetRequest
-	yes                              bool
-	info                             lpa.DeviceInfo
-	server, eventID, eventSource     string
-	eventType                        int
-	activationCode, confirmationCode string
+	name                         commandName
+	version                      lpa.Version
+	driver                       app.Driver
+	device, testCI               string
+	slot, port                   int
+	mep                          iso7816.MEPMode
+	iccid                        string
+	transferIDs                  []string
+	targetEID, targetTAC         string
+	nickname                     string
+	allowedCI                    []byte
+	reset                        sgp22.EuiccMemoryResetRequest
+	yes                          bool
+	info                         lpa.DeviceInfo
+	server, eventID, eventSource string
+	eventType                    sgp22.EventType
+	activationCode               *lpa.ActivationCode
+	confirmationCode             string
 }
 
 var errUseV3 = fmt.Errorf("%w, pass --rsp-version v3 before the command", lpa.ErrV3Required)
@@ -90,10 +118,17 @@ func Parse(args []string) (Command, error) {
 	var c Command
 	flags := flag.NewFlagSet("euicc", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&c.driver, "driver", "", "driver")
+	driver := flags.String("driver", "", "driver")
 	flags.StringVar(&c.device, "device", "", "device")
 	flags.IntVar(&c.port, "port", -1, "eSIM profile port")
-	flags.StringVar(&c.mep, "mep", "", "eSIM MEP mode")
+	flags.Func("mep", "eSIM MEP mode", func(value string) error {
+		mode, err := iso7816.ParseMEPMode(value)
+		if err != nil || mode == iso7816.SEP {
+			return errors.New("expected a1, a2 or b")
+		}
+		c.mep = mode
+		return nil
+	})
 	flags.IntVar(&c.slot, "slot", 0, "slot")
 	flags.Func("rsp-version", "RSP authentication version", func(value string) error {
 		switch value {
@@ -114,6 +149,7 @@ func Parse(args []string) (Command, error) {
 	if err := flags.Parse(args); err != nil {
 		return c, err
 	}
+	c.driver = app.Driver(*driver)
 	interactive := len(args) == 0
 	var optionErr error
 	flags.Visit(func(f *flag.Flag) {
@@ -144,15 +180,15 @@ func Parse(args []string) (Command, error) {
 	if len(args) < 2 {
 		return c, errors.New("a command is required")
 	}
-	c.name = args[0] + " " + args[1]
+	c.name = commandName(args[0] + " " + args[1])
 	params := args[2:]
 	var arity int
 	switch c.name {
-	case "card info", "device list", "profile list", "notification list", "notification send", "card clear-default":
-	case "profile show", "profile enable", "profile disable", "profile delete", "profile recover", "profile update":
+	case cmdCardInfo, cmdDeviceList, cmdProfileList, cmdNotificationList, cmdNotificationSend, cmdCardClearDefault:
+	case cmdProfileShow, cmdProfileEnable, cmdProfileDisable, cmdProfileDelete, cmdProfileRecover, cmdProfileUpdate:
 		arity = 1
-	case "profile transfer":
-		fs := flag.NewFlagSet("profile transfer", flag.ContinueOnError)
+	case cmdProfileTransfer:
+		fs := flag.NewFlagSet(string(c.name), flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		fs.StringVar(&c.targetEID, "target-eid", "", "destination EID")
 		fs.StringVar(&c.targetTAC, "target-tac", "", "destination TAC")
@@ -177,13 +213,13 @@ func Parse(args []string) (Command, error) {
 			return c, errors.New("destination TAC must be 8 digits")
 		}
 		params = nil
-	case "rpm run", "profile download":
+	case cmdRpmRun, cmdProfileDownload:
 		if err := c.parseDownload(params); err != nil {
 			return c, err
 		}
 		params = nil
-	case "card reset":
-		fs := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	case cmdCardReset:
+		fs := flag.NewFlagSet(string(c.name), flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		fs.BoolVar(&c.reset.DeleteOperationalProfiles, "operational", false, "delete operational profiles")
 		fs.BoolVar(&c.reset.DeleteFieldLoadedTestProfiles, "test-profiles", false, "delete field-loaded test profiles")
@@ -195,8 +231,8 @@ func Parse(args []string) (Command, error) {
 			return c, errors.New("select at least one reset operation")
 		}
 		params = fs.Args()
-	case "card set-default":
-		fs := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	case cmdCardSetDefault:
+		fs := flag.NewFlagSet(string(c.name), flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		key := fs.String("ci-key-id", "", "allowed CI key identifier")
 		if err := fs.Parse(params); err != nil {
@@ -214,7 +250,7 @@ func Parse(args []string) (Command, error) {
 		}
 		c.server = fs.Arg(0)
 		params = nil
-	case "discovery list":
+	case cmdDiscoveryList:
 		if len(params) > 0 {
 			if strings.HasPrefix(params[0], "-") {
 				return c, fmt.Errorf("unexpected option %q", params[0])
@@ -222,14 +258,14 @@ func Parse(args []string) (Command, error) {
 			c.server = params[0]
 			arity = 1
 		}
-	case "discovery process":
+	case cmdDiscoveryProcess:
 		arity = 2
 		if c.version == lpa.V3 {
 			arity = 4
 		} else if len(params) == 4 {
 			return c, errUseV3
 		}
-	case "profile rename":
+	case cmdProfileRename:
 		arity = 2
 	default:
 		return c, fmt.Errorf("unknown command %q", c.name)
@@ -238,19 +274,19 @@ func Parse(args []string) (Command, error) {
 	if len(params) != arity {
 		return c, fmt.Errorf("%s expects %d positional arguments", c.name, arity)
 	}
-	if c.driver != "" && c.driver != "qmi" && c.driver != "ccid" {
+	if c.driver != "" && !c.driver.Valid() {
 		return c, fmt.Errorf("unknown driver %q", c.driver)
 	}
-	if c.name == "device list" && (c.device != "" || c.driver != "" || c.slot != 0 || c.mep != "" || c.port != -1) {
+	if c.name == cmdDeviceList && (c.device != "" || c.driver != "" || c.slot != 0 || c.mep != iso7816.SEP || c.port != -1) {
 		return c, errors.New("device list does not take device selection options")
 	}
 	switch c.name {
-	case "rpm run", "profile update", "profile transfer", "profile recover":
+	case cmdRpmRun, cmdProfileUpdate, cmdProfileTransfer, cmdProfileRecover:
 		if c.version != lpa.V3 {
 			return c, errUseV3
 		}
 		fallthrough
-	case "profile download", "discovery list", "discovery process":
+	case cmdProfileDownload, cmdDiscoveryList, cmdDiscoveryProcess:
 		var err error
 		c.info, err = app.ParseDeviceInfo(*identity, c.version)
 		if err != nil {
@@ -260,15 +296,15 @@ func Parse(args []string) (Command, error) {
 		switch *formFactor {
 		case "", "removable":
 		case "fixed":
-			c.info.Capabilities.V3.FormFactor = 1
+			c.info.Capabilities.V3.FormFactor = sgp22.FormFactorFixed
 		default:
 			return c, errors.New("--form-factor must be removable or fixed")
 		}
-		if c.mep != "" && *formFactor == "removable" {
+		if c.mep != iso7816.SEP && *formFactor != "" && c.info.Capabilities.V3.FormFactor == sgp22.FormFactorRemovable {
 			return c, errors.New("MEP requires a non-removable eUICC")
 		}
 	default:
-		if c.testCI != "" && c.name != "notification send" {
+		if c.testCI != "" && c.name != cmdNotificationSend {
 			return c, errors.New("--test-ci applies to RSP server operations only")
 		}
 		if c.reset.DeleteFieldLoadedTestProfiles && !*testMode {
@@ -284,10 +320,10 @@ func Parse(args []string) (Command, error) {
 			return c, errors.New("--identity applies to RSP server operations only")
 		}
 	}
-	if c.yes && c.name != "profile enable" && c.name != "profile disable" && c.name != "profile download" && c.name != "discovery process" {
+	if c.yes && c.name != cmdProfileEnable && c.name != cmdProfileDisable && c.name != cmdProfileDownload && c.name != cmdDiscoveryProcess {
 		return c, errors.New("--yes applies to ordinary consent only")
 	}
-	if c.name == "discovery process" {
+	if c.name == cmdDiscoveryProcess {
 		c.server, c.eventID = params[0], params[1]
 		if c.server == "" || c.eventID == "" {
 			return c, errors.New("provide the discovery event host and event ID")
@@ -299,40 +335,41 @@ func Parse(args []string) (Command, error) {
 			}
 			switch params[3] {
 			case "1":
-				c.eventType = 1
+				c.eventType = sgp22.EventDownload
 			case "2":
-				c.eventType = 2
+				c.eventType = sgp22.EventRPM
 			default:
 				return c, errors.New("event type must be 1 (download) or 2 (RPM)")
 			}
 		}
 	}
-	if strings.HasPrefix(c.name, "profile ") && arity > 0 {
+	switch c.name {
+	case cmdProfileShow, cmdProfileEnable, cmdProfileDisable, cmdProfileDelete, cmdProfileRecover, cmdProfileUpdate, cmdProfileRename:
 		c.iccid = params[0]
 		if (len(c.iccid) != 19 && len(c.iccid) != 20) || strings.Trim(c.iccid, "0123456789") != "" {
 			return c, errors.New("provide the full 19- or 20-digit ICCID")
 		}
 	}
-	if c.name == "profile rename" {
+	if c.name == cmdProfileRename {
 		c.nickname = params[1]
 	}
 	return c, nil
 }
 
 func (c *Command) parseDownload(args []string) error {
-	flags := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	flags := flag.NewFlagSet(string(c.name), flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	useDefault := flags.Bool("default", false, "use the default SM-DP+ configured on the card")
 	host := flags.String("smdp", "", "SM-DP+ hostname")
 	code := flags.String("activation-code", "", "matching ID or full activation code")
-	if c.name == "profile download" {
+	if c.name == cmdProfileDownload {
 		flags.StringVar(&c.confirmationCode, "confirmation-code", "", "operator confirmation code")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() > 0 {
-		return errors.New(c.name + " expects named options only")
+		return fmt.Errorf("%s expects named options only", c.name)
 	}
 	if *useDefault {
 		if *host != "" || *code != "" {
@@ -351,7 +388,7 @@ func (c *Command) parseDownload(args []string) error {
 		if ac.DeleteNotificationForDC != nil && c.version != lpa.V3 {
 			return errUseV3
 		}
-		c.activationCode = *code
+		c.activationCode = &ac
 		return nil
 	}
 	if *host == "" {
@@ -359,10 +396,9 @@ func (c *Command) parseDownload(args []string) error {
 	}
 	ac.SMDP = &url.URL{Scheme: "https", Host: *host}
 	ac.MatchingID = *code
-	payload, err := ac.MarshalText()
-	if err != nil {
+	if _, err := ac.MarshalText(); err != nil {
 		return err
 	}
-	c.activationCode = string(payload)
+	c.activationCode = &ac
 	return nil
 }

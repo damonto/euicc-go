@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func (m *model) installKeys() []string {
@@ -29,13 +29,13 @@ func (m *model) installKeys() []string {
 	case consentPage:
 		return []string{"y Confirm", "n Reject", "↑↓ Scroll", "Esc Postpone"}
 	case eventsPage:
-		if len(f.events) == 0 {
+		if len(f.outcome.Events) == 0 {
 			return []string{"Esc Profiles"}
 		}
 		return []string{"↑↓ Select", "Enter Open event", "Esc Profiles"}
 	case outcomePage:
 		keys := []string{"↑↓ Scroll", "Enter Profiles"}
-		if f.outcome.NotificationPending {
+		if f.pendingNotification() != nil {
 			keys = append(keys, "s Send notifications")
 		}
 		return keys
@@ -71,17 +71,17 @@ func (m *model) installPane(width, height int) []string {
 		}
 		if f.page == identityPage {
 			label, hint = "Device identity · removable eUICC", "Enter the device’s 8-digit TAC or 15-digit IMEI."
-			if m.target.MEP != iso7816.SEP || f.device.Capabilities.V3.FormFactor == 1 {
+			if m.target.MEP != iso7816.SEP || f.device.Capabilities.V3.FormFactor == sgp22.FormFactorFixed {
 				label = "Device identity · fixed eUICC"
 			}
 			value = strings.Repeat("•", min(width, utf8.RuneCountInString(value)))
 		}
-		lines = []string{m.paint("title", label), m.inputLine(value, width)}
+		lines = []string{m.paint(styleTitle, label), m.inputLine(value, width)}
 		if f.status != "" {
-			lines = append(lines, m.paint("warn", clean(f.status)))
+			lines = append(lines, m.paint(styleWarn, clean(f.status)))
 		}
 		if height > len(lines)+1 {
-			lines = append(lines, "", m.paint("muted", hint))
+			lines = append(lines, "", m.paint(styleMuted, hint))
 		}
 	case progressPage:
 		lines = m.installProgress(width, height)
@@ -109,43 +109,41 @@ func (m *model) outcomeLines(width int) []string {
 	}
 	var lines []string
 	var titleCause error
-	title, role := "Installation result", "title"
-	if !f.outcome.Installed && (f.rpm || len(f.outcome.RPM) > 0) && f.failure == nil {
+	title, role := "Installation result", styleTitle
+	if !f.outcome.Installed && (f.operation == rpmOperation || f.operation == pollOperation || len(f.outcome.RPM) > 0) && f.failure == nil {
 		title = fmt.Sprintf("Received %d signed RPM results", len(f.outcome.RPM))
 	} else if f.outcome.Installed {
-		title, role = "✓  Profile installed", "good"
+		title, role = "✓  Profile installed", styleGood
+	} else if errors.Is(f.failure, lpa.ErrStateUncertain) {
+		title, role = "Card state unconfirmed", styleWarn
 	} else if errors.Is(f.failure, context.Canceled) {
 		titleCause = context.Canceled
-		title, role = "Operation canceled", "warn"
+		title, role = "Operation canceled", styleWarn
 	} else if errors.Is(f.failure, lpa.ErrPostponed) {
 		titleCause = lpa.ErrPostponed
-		title, role = "Installation postponed", "warn"
+		title, role = "Installation postponed", styleWarn
 	} else if errors.Is(f.failure, lpa.ErrRejected) {
 		titleCause = lpa.ErrRejected
-		title, role = "Installation declined", "warn"
+		title, role = "Installation declined", styleWarn
 	} else if f.failure != nil {
-		title, role = "Operation failed", "danger"
+		title, role = "Operation failed", styleDanger
 	}
 	lines = append(lines, m.paint(role, title))
-	if f.outcome.NotificationPending {
-		lines = append(lines, m.paint("warn", "Notification pending"))
+	details := f.failure
+	if pending := f.pendingNotification(); pending != nil {
+		lines = append(lines, m.paint(styleWarn, "Notification pending"))
+		if details == pending {
+			details = errors.Join(pending.WithoutNotification(), pending.Notification)
+		}
 	}
 	if f.status != "" {
 		lines = append(lines, clean(f.status))
 	}
-	if f.outcome.ISDPAID != "" {
-		lines = append(lines, m.field("ISD-P AID", clean(f.outcome.ISDPAID), width)...)
+	if aid := f.outcome.ISDPAID(); len(aid) > 0 {
+		lines = append(lines, m.field("ISD-P AID", aid.String(), width)...)
 	}
-	if f.failure != nil {
-		// Joined errors put standalone status messages on their own lines.
-		details := strings.Split(f.failure.Error(), "\n")
-		pendingShown := f.outcome.NotificationPending && errors.Is(f.failure, lpa.ErrNotificationPending)
-		details = slices.DeleteFunc(details, func(line string) bool {
-			return (titleCause != nil && line == titleCause.Error()) || (pendingShown && line == lpa.ErrNotificationPending.Error())
-		})
-		if len(details) > 0 {
-			lines = append(lines, m.field("Details", strings.Join(details, "\n"), width)...)
-		}
+	if details != nil && details != titleCause {
+		lines = append(lines, m.field("Details", details.Error(), width)...)
 	}
 	for _, line := range app.RPMResultLines(f.outcome.RPM) {
 		lines = append(lines, clean(line))
@@ -166,20 +164,21 @@ func (m *model) transferCodeLines(width int) []string {
 
 func (m *model) discoveryEvents(width, height int) []string {
 	f := m.install
-	if len(f.events) == 0 {
-		return []string{m.paint("title", "No pending discovery events.")}
+	events := f.outcome.Events
+	if len(events) == 0 {
+		return []string{m.paint(styleTitle, "No pending discovery events.")}
 	}
-	lines := []string{m.paint("title", fmt.Sprintf("Discovery events  ·  %d", len(f.events)))}
-	current := f.events[f.cursor]
+	lines := []string{m.paint(styleTitle, fmt.Sprintf("Discovery events  ·  %d", len(events)))}
+	current := events[f.cursor]
 	details := m.field("Event ID", clean(current.EventID), width)
 	if height < 5 {
 		details = nil
 	}
-	first, last := window(len(f.events), f.cursor, max(1, height-2-len(details)))
+	first, last := window(len(events), f.cursor, max(1, height-2-len(details)))
 	for i := first; i < last; i++ {
-		row := "  " + clean(f.events[i].Address)
+		row := "  " + clean(events[i].Address)
 		if i == f.cursor {
-			row = m.paint("selected", fit("▸ "+clean(f.events[i].Address), width))
+			row = m.paint(styleSelected, fit("▸ "+clean(events[i].Address), width))
 		}
 		lines = append(lines, row)
 	}
@@ -193,7 +192,7 @@ func (m *model) discoveryEvents(width, height int) []string {
 func (m *model) consentLines(width int) []string {
 	f := m.install
 	var lines []string
-	lines = append(lines, m.paint("title", cmp.Or(clean(f.prompt.text), "Install "+cmp.Or(clean(f.prompt.name), "profile")+"?")))
+	lines = append(lines, m.paint(styleTitle, cmp.Or(clean(f.prompt.text), "Install "+cmp.Or(clean(f.prompt.name), "profile")+"?")))
 	lines = append(lines, m.field("ICCID", clean(f.prompt.iccid), width)...)
 	lines = append(lines, m.field("Provider", clean(f.prompt.provider), width)...)
 	if f.host != "" {

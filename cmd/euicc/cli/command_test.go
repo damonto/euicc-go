@@ -5,7 +5,9 @@ import (
 	"flag"
 	"testing"
 
+	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func TestInteractiveVersion(t *testing.T) {
@@ -35,7 +37,7 @@ func TestValidCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.driver != "qmi" || c.slot != 2 || c.iccid != "8944476500001224158" {
+	if c.driver != app.DriverQMI || c.slot != 2 || c.iccid != "8944476500001224158" {
 		t.Fatalf("unexpected command: %+v", c)
 	}
 	c, err = Parse([]string{"profile", "rename", "8944476500001224158", "--json"})
@@ -51,7 +53,7 @@ func TestDiscoveryArguments(t *testing.T) {
 		t.Fatalf("v2 discovery list: %+v, %v", list, err)
 	}
 	process, err := Parse(append(args, "process", "dp.example", "order"))
-	if err != nil || process.version != lpa.V2 || process.eventID != "order" || process.eventType != 0 {
+	if err != nil || process.version != lpa.V2 || process.eventID != "order" || process.eventType != sgp22.EventUnspecified {
 		t.Fatalf("v2 discovery process: %+v, %v", process, err)
 	}
 }
@@ -89,11 +91,18 @@ func TestDownloadArguments(t *testing.T) {
 		{[]string{"--smdp", "dp.example"}, "LPA:1$dp.example$", ""},
 		{[]string{"--smdp", "dp.example", "--activation-code", "TOKEN", "--confirmation-code", "0012"}, "LPA:1$dp.example$TOKEN", "0012"},
 		{[]string{"--activation-code", full}, full, ""},
-		{[]string{"--activation-code", "1$dp.example$TOKEN"}, "1$dp.example$TOKEN", ""},
+		{[]string{"--activation-code", "1$dp.example$TOKEN"}, "LPA:1$dp.example$TOKEN", ""},
 	} {
 		c, err := Parse(append(base, tc.args...))
-		if err != nil || c.activationCode != tc.wantCode || c.confirmationCode != tc.wantConfirmation {
-			t.Errorf("Parse(%q) got activation %q, confirmation %q, err %v", tc.args, c.activationCode, c.confirmationCode, err)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.args, err)
+		}
+		var encoded []byte
+		if c.activationCode != nil {
+			encoded, err = c.activationCode.MarshalText()
+		}
+		if err != nil || string(encoded) != tc.wantCode || c.confirmationCode != tc.wantConfirmation {
+			t.Errorf("Parse(%q) got activation %q, confirmation %q, err %v", tc.args, encoded, c.confirmationCode, err)
 		}
 	}
 	for _, args := range [][]string{
@@ -109,7 +118,7 @@ func TestDownloadArguments(t *testing.T) {
 
 func TestRPMDefaultArguments(t *testing.T) {
 	base := []string{"--rsp-version", "v3", "--identity", "12345678", "rpm", "run", "--default"}
-	if c, err := Parse(base); err != nil || c.activationCode != "" {
+	if c, err := Parse(base); err != nil || c.activationCode != nil {
 		t.Fatalf("RPM default selection: %+v, %v", c, err)
 	}
 	for _, extra := range [][]string{{"--activation-code", "TOKEN"}, {"--smdp", "dp.example"}, {"--confirmation-code", "1234"}} {

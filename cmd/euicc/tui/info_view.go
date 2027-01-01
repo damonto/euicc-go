@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 )
 
@@ -21,7 +22,7 @@ func (m *model) infoLines(width int) []string {
 	var lines []string
 	if m.screen == detailScreen {
 		fields = app.ProfileFields(m.detail)
-		lines = append(lines, m.paint("title", profileName(m.detail)), "")
+		lines = append(lines, m.paint(styleTitle, profileName(m.detail)), "")
 	} else {
 		fields = app.CardFields(m.cardInfo)
 	}
@@ -46,14 +47,14 @@ func (m *model) infoPane(width, height int) []string {
 	first, last := infoWindow(len(lines), height, m.infoOffset)
 	page := lines[first:last:last]
 	if len(lines) > height && height > 1 {
-		page = append(page, m.paint("muted", fmt.Sprintf("%d–%d / %d", first+1, last, len(lines))))
+		page = append(page, m.paint(styleMuted, fmt.Sprintf("%d–%d / %d", first+1, last, len(lines))))
 	}
 	return page
 }
 
-func (m *model) scrollInfo(key string) bool {
+func (m *model) scrollInfo(key rune) bool {
 	switch key {
-	case "up", "down", "pgup", "pgdown", "home", "end":
+	case tea.KeyUp, tea.KeyDown, tea.KeyPgUp, tea.KeyPgDown, tea.KeyHome, tea.KeyEnd:
 	default:
 		return false
 	}
@@ -62,17 +63,17 @@ func (m *model) scrollInfo(key string) bool {
 	first, last := infoWindow(total, height, m.infoOffset)
 	page := last - first
 	switch key {
-	case "up":
+	case tea.KeyUp:
 		first--
-	case "down":
+	case tea.KeyDown:
 		first++
-	case "pgup":
+	case tea.KeyPgUp:
 		first -= page
-	case "pgdown":
+	case tea.KeyPgDown:
 		first += page
-	case "home":
+	case tea.KeyHome:
 		first = 0
-	case "end":
+	case tea.KeyEnd:
 		first = total
 	}
 	m.infoOffset, _ = infoWindow(total, height, first)

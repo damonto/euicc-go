@@ -18,14 +18,14 @@ type localCard struct {
 	sends   int
 }
 
-func (c *localCard) Delete(id string) error {
+func (c *localCard) Delete(ctx context.Context, id string) error {
 	c.writes++
 	c.rows = slices.DeleteFunc(c.rows, func(p app.Profile) bool {
 		return p.ICCID == id
 	})
 	return nil
 }
-func (c *localCard) Notifications() ([]app.Notification, error) {
+func (c *localCard) Notifications(context.Context) ([]app.Notification, error) {
 	return slices.Clone(c.queue), nil
 }
 func (c *localCard) SendNotifications(context.Context) error {
@@ -33,8 +33,8 @@ func (c *localCard) SendNotifications(context.Context) error {
 	c.queue = c.queue[1:]
 	return c.sendErr
 }
-func (c *localCard) CardInfo() (app.CardInfo, error) {
-	id, err := c.EID()
+func (c *localCard) CardInfo(ctx context.Context) (app.CardInfo, error) {
+	id, err := c.EID(ctx)
 	return app.CardInfo{EID: id, CardPlatform: &app.CardPlatform{FirmwareVersion: "1.2.3", FreeNonVolatileBytes: 8192}}, err
 }
 
@@ -119,7 +119,7 @@ func TestCardInfoIncludesFullEID(t *testing.T) {
 	m.conn.card = &localCard{testCard: c}
 	drain(m, typeText(m, "i"))
 	view := m.View().Content
-	id, _ := c.EID()
+	id, _ := c.EID(t.Context())
 	for _, field := range []string{id, "1.2.3", "8 KiB"} {
 		if !strings.Contains(view, field) {
 			t.Errorf("missing %q: %s", field, view)

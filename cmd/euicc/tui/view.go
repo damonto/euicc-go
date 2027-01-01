@@ -31,13 +31,14 @@ func (m *model) section() string {
 		return "Actions"
 	}
 	if m.install != nil {
-		if m.install.transferICCID != "" || m.install.page == transferByICCIDPage {
+		switch m.install.operation {
+		case transferOperation:
 			return "Device change"
-		}
-		if m.install.rpm {
+		case recoveryOperation:
+			return "Profile recovery"
+		case rpmOperation, pollOperation:
 			return "Remote profile management"
-		}
-		if m.install.discovery {
+		case discoveryOperation, eventOperation:
 			return "SM-DS discovery"
 		}
 		return "Install profile"
@@ -111,7 +112,7 @@ func (m *model) footer(width int) []string {
 	line := ""
 	for _, shortcut := range m.shortcuts() {
 		key, label, _ := strings.Cut(shortcut, " ")
-		chip := m.paint("accent", key) + " " + label
+		chip := m.paint(styleAccent, key) + " " + label
 		if line != "" && ansi.StringWidth(line)+2+ansi.StringWidth(chip) > width {
 			lines = append(lines, line)
 			line = ""
@@ -131,38 +132,38 @@ func (m *model) frame() (pad, width, room int, header, footer []string) {
 		pad = 2
 	}
 	width = w - pad*2
-	brand := m.paint("selected", " eUICC ") + "  " + m.paint("title", m.section())
+	brand := m.paint(styleSelected, " eUICC ") + "  " + m.paint(styleTitle, m.section())
 	header = []string{brand}
 	if m.target.Driver != "" && m.screen >= profilesScreen && h >= 10 {
-		header = append(header, m.paint("muted", clip(clean(targetLabel(m.target)), width)))
+		header = append(header, m.paint(styleMuted, clip(clean(targetLabel(m.target)), width)))
 		if m.eid != "" {
 			storage := "Free space unavailable"
 			if m.freeStorage != nil {
 				storage = "Free space " + app.FormatStorageSize(*m.freeStorage)
 			}
 			for _, line := range strings.Split(ansi.Wrap("EID "+clean(m.eid)+"   "+storage, width, ""), "\n") {
-				header = append(header, m.paint("muted", line))
+				header = append(header, m.paint(styleMuted, line))
 			}
 		}
 	}
 	if h >= 8 {
-		header = append(header, m.paint("rule", strings.Repeat("─", width)))
+		header = append(header, m.paint(styleRule, strings.Repeat("─", width)))
 	}
 	footer = m.footer(width)
 	footer = footer[:min(len(footer), max(1, h/4))]
 	if h >= 8 {
-		footer = append([]string{m.paint("rule", strings.Repeat("─", width))}, footer...)
+		footer = append([]string{m.paint(styleRule, strings.Repeat("─", width))}, footer...)
 	}
 	if m.install == nil {
 		status := m.notice
-		role := "warn"
+		role := styleWarn
 		if m.busy != "" {
-			status = m.busy
-			role = "accent"
+			status = string(m.busy)
+			role = styleAccent
 		}
 		if m.quitting {
 			status = "Finishing current operation…"
-			role = "muted"
+			role = styleMuted
 		}
 		if status != "" {
 			msg := strings.Split(ansi.Wrap(clean(status), max(1, width-2), ""), "\n")
@@ -211,15 +212,15 @@ func (m *model) View() tea.View {
 func (m *model) devicePane(w, h int) []string {
 	switch m.screen {
 	case driverScreen:
-		return []string{m.paint("title", "Choose connection type"), "", m.paint("accent", "1") + "   PC/SC reader", m.paint("accent", "2") + "   QMI modem"}
+		return []string{m.paint(styleTitle, "Choose connection type"), "", m.paint(styleAccent, "1") + "   PC/SC reader", m.paint(styleAccent, "2") + "   QMI modem"}
 	case pathScreen:
 		label := "PC/SC reader name"
-		if m.target.Driver == "qmi" {
+		if m.target.Driver == app.DriverQMI {
 			label = "QMI control port path"
 		}
-		return []string{m.paint("title", label), m.inputLine(m.input, w)}
+		return []string{m.paint(styleTitle, label), m.inputLine(m.input, w)}
 	case portScreen:
-		return []string{m.paint("title", "Select eSIM mode and port"), "SEP, A1 <target port>, A2, or B <command port>", m.inputLine(m.input, w)}
+		return []string{m.paint(styleTitle, "Select eSIM mode and port"), "SEP, A1 <target port>, A2, or B <command port>", m.inputLine(m.input, w)}
 	case slotScreen:
 		return m.slotPane(w)
 	}
@@ -228,13 +229,13 @@ func (m *model) devicePane(w, h int) []string {
 	}
 	if len(m.devices) == 0 {
 		if w >= 55 && h >= 6 {
-			return []string{"", m.paint("rule", "   ╭─────╮") + "     " + m.paint("title", "No devices found"),
-				m.paint("rule", "   │ ▦   ╰╮") + "    Connect a PC/SC reader or a QMI modem.",
-				m.paint("rule", "   │      │"), m.paint("rule", "   ╰──────╯") + "    " + m.paint("accent", "m") + "  Enter a device manually"}
+			return []string{"", m.paint(styleRule, "   ╭─────╮") + "     " + m.paint(styleTitle, "No devices found"),
+				m.paint(styleRule, "   │ ▦   ╰╮") + "    Connect a PC/SC reader or a QMI modem.",
+				m.paint(styleRule, "   │      │"), m.paint(styleRule, "   ╰──────╯") + "    " + m.paint(styleAccent, "m") + "  Enter a device manually"}
 		}
-		lines := []string{m.paint("title", "No devices found")}
+		lines := []string{m.paint(styleTitle, "No devices found")}
 		lines = append(lines, strings.Split(ansi.Wrap("Connect a PC/SC reader or a QMI modem.", w, ""), "\n")...)
-		return append(lines, m.paint("accent", "m")+"  Manual connection")
+		return append(lines, m.paint(styleAccent, "m")+"  Manual connection")
 	}
 	return m.deviceList(w, h)
 }
@@ -250,20 +251,20 @@ func (m *model) cardPane(w, h int) []string {
 		if m.notice != "" {
 			return nil
 		}
-		return []string{m.paint("good", "No pending notifications.")}
+		return []string{m.paint(styleGood, "No pending notifications.")}
 	}
 	n := m.notifications[m.notificationCursor]
 	details := m.field("Recipient", n.Address, w)
 	if n.ICCID != "" {
 		details = append(details, m.field("ICCID", n.ICCID, w)...)
 	}
-	rows := []string{m.paint("title", fmt.Sprintf("Pending delivery  ·  %d", len(m.notifications)))}
+	rows := []string{m.paint(styleTitle, fmt.Sprintf("Pending delivery  ·  %d", len(m.notifications)))}
 	first, last := window(len(m.notifications), m.notificationCursor, max(1, h-len(details)-2))
 	for i := first; i < last; i++ {
 		item := m.notifications[i]
 		row := fmt.Sprintf("%4d  %s  %s", item.Sequence, fit(clean(item.Operation), 9), clean(item.Address))
 		if i == m.notificationCursor {
-			row = m.paint("selected", fit("▸ "+row, w))
+			row = m.paint(styleSelected, fit("▸ "+row, w))
 		} else {
 			row = "  " + row
 		}

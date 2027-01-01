@@ -48,14 +48,14 @@ func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 
 	var devices []app.Device
 	var discoveryErr, err error
-	if cmd.name == "device list" || cmd.driver == "" || cmd.device == "" {
+	if cmd.name == cmdDeviceList || cmd.driver == "" || cmd.device == "" {
 		devices, discoveryErr = backend.Discover(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		fmt.Fprintf(stderr, "euicc: %v\n", err)
 		return 1
 	}
-	if cmd.name == "device list" {
+	if cmd.name == cmdDeviceList {
 		entries, previewErr := listResult(cmd.deviceEntries(ctx, backend, devices))
 		err = writeResult(stdout, entries, errors.Join(previewErr, discoveryErr))
 	} else {
@@ -66,7 +66,7 @@ func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 		if errResolve != nil {
 			fmt.Fprintf(stderr, "euicc: %v\n", errResolve)
 			for _, d := range devices {
-				fmt.Fprintf(stderr, "  %s  %s\n", cell(d.Driver), cell(d.Device))
+				fmt.Fprintf(stderr, "  %s  %s\n", cell(string(d.Driver)), cell(d.Device))
 			}
 			return 2
 		}
@@ -79,7 +79,7 @@ func (cmd Command) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 			}
 		}
 		var card app.Session
-		card, err = backend.Open(target)
+		card, err = backend.Open(ctx, target)
 		if err == nil {
 			err = errors.Join(cmd.execute(ctx, card, stdin, stdout, stderr), card.Close())
 		}
@@ -155,7 +155,7 @@ func (c Command) execute(ctx context.Context, card app.Session, stdin io.Reader,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.name == "profile transfer" {
+	if c.name == cmdProfileTransfer {
 		return c.transfer(ctx, card, stdin, out, diag)
 	}
 	value, err := c.cardResult(ctx, card, stdin, diag)
@@ -174,61 +174,61 @@ func writeResult(out io.Writer, value any, err error) error {
 
 func (c Command) cardResult(ctx context.Context, card app.Session, stdin io.Reader, diag io.Writer) (any, error) {
 	switch c.name {
-	case "card info":
-		info, err := card.CardInfo()
+	case cmdCardInfo:
+		info, err := card.CardInfo(ctx)
 		if err != nil && len(info.ReadErrors) == 0 {
 			return nil, err
 		}
 		return info, err
-	case "card set-default", "card clear-default":
-		return nil, card.SetDefaultDPAddress(c.server, c.allowedCI)
-	case "card reset":
+	case cmdCardSetDefault, cmdCardClearDefault:
+		return nil, card.SetDefaultDPAddress(ctx, c.server, c.allowedCI)
+	case cmdCardReset:
 		return nil, c.resetCard(ctx, card, newPrompts(ctx, stdin, diag))
-	case "profile list":
-		return listResult(card.Profiles())
-	case "profile show":
-		profile, err := card.Profile(c.iccid)
+	case cmdProfileList:
+		return listResult(card.Profiles(ctx))
+	case cmdProfileShow:
+		profile, err := card.Profile(ctx, c.iccid)
 		if err != nil {
 			return nil, err
 		}
 		return profile, nil
-	case "profile enable", "profile disable":
+	case cmdProfileEnable, cmdProfileDisable:
 		if !c.yes {
 			p := newPrompts(ctx, stdin, diag)
-			if err := p.confirm(ctx, c.name+" "+c.iccid+"? This may change network connectivity."); err != nil {
+			if err := p.confirm(ctx, string(c.name)+" "+c.iccid+"? This may change network connectivity."); err != nil {
 				return nil, err
 			}
 		}
-		port, err := card.Switch(ctx, c.iccid, c.name == "profile enable")
+		port, err := card.Switch(ctx, c.iccid, c.name == cmdProfileEnable)
 		if err != nil {
 			return nil, err
 		}
 		return struct {
 			Port *byte `json:"esim_port,omitempty"`
 		}{Port: port}, nil
-	case "profile rename":
-		return nil, card.Rename(c.iccid, c.nickname)
-	case "profile delete":
+	case cmdProfileRename:
+		return nil, card.Rename(ctx, c.iccid, c.nickname)
+	case cmdProfileDelete:
 		return nil, c.deleteProfile(ctx, card, stdin, diag)
-	case "notification list":
-		return listResult(card.Notifications())
-	case "rpm run", "profile update":
-		result, err := c.runRPM(ctx, card, newPrompts(ctx, stdin, diag))
-		return installReport(diag, result, err)
-	case "notification send":
+	case cmdNotificationList:
+		return listResult(card.Notifications(ctx))
+	case cmdRpmRun, cmdProfileUpdate:
+		packages, err := c.runRPM(ctx, card, newPrompts(ctx, stdin, diag))
+		return installReport(diag, &lpa.ProfileResult{RPM: packages}, err)
+	case cmdNotificationSend:
 		return nil, card.SendNotifications(ctx)
-	case "discovery list":
+	case cmdDiscoveryList:
 		return listResult(card.DiscoverEvents(ctx, c.server, c.info))
-	case "profile download":
+	case cmdProfileDownload:
 		result, err := c.download(ctx, card, newPrompts(ctx, stdin, diag))
 		return installReport(diag, result, err)
-	case "profile recover":
+	case cmdProfileRecover:
 		prompts := newPrompts(ctx, stdin, diag)
 		opts := c.installOptions(prompts)
 		opts.GetConfirmationCode = prompts.confirmationCode
-		result, err := card.Recover(ctx, c.iccid, opts, lpa.RPMOptions{Confirm: prompts.confirmRPM})
+		result, err := card.Recover(ctx, c.iccid, opts)
 		return installReport(diag, result, err)
-	case "discovery process":
+	case cmdDiscoveryProcess:
 		return c.processEvent(ctx, card, stdin, diag)
 	default:
 		return nil, fmt.Errorf("unknown card operation %q", c.name)

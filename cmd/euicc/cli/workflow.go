@@ -84,7 +84,7 @@ func (c Command) resetCard(ctx context.Context, card app.Session, p *prompts) er
 	if err := p.confirm(ctx, "Reset card to "+strings.Join(operations, ", ")+"?"); err != nil {
 		return err
 	}
-	id, err := card.EID()
+	id, err := card.EID(ctx)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func (c Command) resetCard(ctx context.Context, card app.Session, p *prompts) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return card.MemoryReset(c.reset)
+	return card.MemoryReset(ctx, c.reset)
 }
 
 func (c Command) deleteProfile(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) error {
@@ -116,11 +116,12 @@ func (c Command) deleteProfile(ctx context.Context, card app.Session, in io.Read
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return card.Delete(c.iccid)
+	return card.Delete(ctx, c.iccid)
 }
 
 func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
 	return &lpa.DownloadOptions{
+		RPM:        &lpa.RPMOptions{Confirm: p.confirmRPM},
 		Device:     c.info,
 		OnProgress: func(stage lpa.DownloadStage) { fmt.Fprintln(p.out, stage) },
 		Confirm: func(ctx context.Context, profile *sgp22.ProfileInfo, strong bool) error {
@@ -152,7 +153,7 @@ func (c Command) installOptions(p *prompts) *lpa.DownloadOptions {
 	}
 }
 
-func (c Command) download(ctx context.Context, card app.Session, p *prompts) (app.InstallResult, error) {
+func (c Command) download(ctx context.Context, card app.Session, p *prompts) (*lpa.ProfileResult, error) {
 	opts := c.installOptions(p)
 	opts.GetConfirmationCode = func(context.Context) (string, error) {
 		if c.confirmationCode == "" {
@@ -160,30 +161,26 @@ func (c Command) download(ctx context.Context, card app.Session, p *prompts) (ap
 		}
 		return c.confirmationCode, nil
 	}
-	return card.Download(ctx, c.activationCode, opts, lpa.RPMOptions{Confirm: p.confirmRPM})
+	return card.Download(ctx, c.activationCode, opts)
 }
 
 func (c Command) processEvent(ctx context.Context, card app.Session, in io.Reader, diag io.Writer) (any, error) {
 	p := newPrompts(ctx, in, diag)
 	opts := c.installOptions(p)
 	opts.GetConfirmationCode = p.confirmationCode
-	entries, result, err := card.ProcessEvent(ctx, sgp22.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts, lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM})
-	if err == nil && entries != nil {
-		return entries, nil
+	result, err := card.ProcessEvent(ctx, sgp22.EventEntry{Address: c.server, EventID: c.eventID, SourceOID: c.eventSource, EventType: c.eventType}, opts)
+	if err == nil && result != nil && result.Events != nil {
+		return result.Events, nil
 	}
 	return installReport(diag, result, err)
 }
 
-func (c Command) runRPM(ctx context.Context, card app.Session, p *prompts) (app.InstallResult, error) {
-	opts := lpa.RPMOptions{Device: c.info, Confirm: p.confirmRPM}
-	var results []lpa.RPMResult
-	var err error
-	if c.name == "profile update" {
-		results, err = card.PollProfile(ctx, c.iccid, opts)
-	} else {
-		results, err = card.RunRPM(ctx, c.activationCode, opts)
+func (c Command) runRPM(ctx context.Context, card app.Session, p *prompts) ([]lpa.RPMResult, error) {
+	opts := lpa.RPMOptions{Confirm: p.confirmRPM}
+	if c.name == cmdProfileUpdate {
+		return card.PollProfile(ctx, c.iccid, c.info, opts)
 	}
-	return app.InstallResult{RPM: results, NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}, err
+	return card.RunRPM(ctx, c.activationCode, c.info, opts)
 }
 
 func (p *prompts) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) error {
@@ -264,23 +261,28 @@ type rpmPackage struct {
 }
 
 type rpmOutcome struct {
-	Action        string   `json:"action"`
-	ICCID         string   `json:"iccid,omitempty"`
-	Code          int      `json:"code"`
-	ProfileICCIDs []string `json:"profile_iccids,omitempty"`
+	Action        lpa.RPMAction `json:"action"`
+	ICCID         string        `json:"iccid,omitempty"`
+	Code          int           `json:"code"`
+	ProfileICCIDs []string      `json:"profile_iccids,omitempty"`
 }
 
-func installReport(diag io.Writer, result app.InstallResult, err error) (any, error) {
-	if result.NotificationPending {
+type profileReport struct {
+	Installed           bool         `json:"installed"`
+	NotificationPending bool         `json:"notification_pending"`
+	ISDPAID             string       `json:"isdp_aid,omitempty"`
+	Packages            []rpmPackage `json:"rpm,omitempty"`
+}
+
+func installReport(diag io.Writer, result *lpa.ProfileResult, err error) (any, error) {
+	pending := errors.Is(err, lpa.ErrNotificationPending)
+	if pending {
 		fmt.Fprintln(diag, "Retry with euicc notification send using the same device.")
 	}
-	if err != nil && !result.Installed && !result.NotificationPending && len(result.RPM) == 0 {
+	if result == nil || err != nil && !result.Installed && !pending && len(result.RPM) == 0 {
 		return nil, err
 	}
-	report := struct {
-		app.InstallResult
-		Packages []rpmPackage `json:"rpm,omitempty"`
-	}{InstallResult: result}
+	report := profileReport{Installed: result.Installed, NotificationPending: pending, ISDPAID: result.ISDPAID().String()}
 	for _, pkg := range result.RPM {
 		item := rpmPackage{CommandCount: len(pkg.Commands), Outcomes: make([]rpmOutcome, 0, len(pkg.Outcomes))}
 		for _, outcome := range pkg.Outcomes {

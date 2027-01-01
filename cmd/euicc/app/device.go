@@ -21,8 +21,17 @@ import (
 	"github.com/damonto/wwan-go/modem"
 )
 
+type Driver string
+
+const (
+	DriverCCID Driver = "ccid"
+	DriverQMI  Driver = "qmi"
+)
+
+func (d Driver) Valid() bool { return d == DriverCCID || d == DriverQMI }
+
 type Device struct {
-	Driver string `json:"driver"`
+	Driver Driver `json:"driver"`
 	Device string `json:"device"`
 	Name   string `json:"name,omitempty"`
 }
@@ -42,21 +51,15 @@ type Target struct {
 
 // WithPort configures the terminal's requested MEP mode and profile port.
 // A2 always lets the card choose the target port.
-func (t Target) WithPort(mode string, port int) (Target, error) {
-	if mode == "" && port == -1 {
+func (t Target) WithPort(mode iso7816.MEPMode, port int) (Target, error) {
+	t.MEP, t.Port = mode, nil
+	if mode == iso7816.SEP && port == -1 {
 		return t, nil
 	}
-	if t.Driver != "ccid" {
+	if t.Driver != DriverCCID {
 		return Target{}, fmt.Errorf("%w: MEP requires PC/SC transport", iso7816.ErrPortUnavailable)
 	}
-	switch mode {
-	case "a1":
-		t.MEP = iso7816.MEPA1
-	case "a2":
-		t.MEP = iso7816.MEPA2
-	case "b":
-		t.MEP = iso7816.MEPB
-	default:
+	if mode < iso7816.MEPA1 || mode > iso7816.MEPB {
 		return Target{}, fmt.Errorf("%w: select --mep a1, a2 or b", iso7816.ErrPortUnavailable)
 	}
 	if port < -1 || port > 31 || (t.MEP == iso7816.MEPA1 && port == 0) || (t.MEP == iso7816.MEPA2 && port != -1) {
@@ -71,7 +74,7 @@ func (t Target) WithPort(mode string, port int) (Target, error) {
 type Backend interface {
 	PreviewProfiles(context.Context, Target) ([]ActiveProfile, error)
 	Discover(context.Context) ([]Device, error)
-	Open(Target) (Session, error)
+	Open(context.Context, Target) (Session, error)
 }
 
 type Hardware struct{}
@@ -86,13 +89,13 @@ func (Hardware) Discover(ctx context.Context) ([]Device, error) {
 	modems, modemErr := modem.Discover(ctx)
 	devices := make([]Device, 0, len(readers)+len(modems))
 	for _, name := range readers {
-		devices = append(devices, Device{Driver: "ccid", Device: name, Name: name})
+		devices = append(devices, Device{Driver: DriverCCID, Device: name, Name: name})
 	}
 	for _, m := range modems {
 		name := modemName(m)
 		for _, port := range m.Ports {
 			if port.Protocol() == modem.ProtocolQMI && port.Path != "" {
-				devices = append(devices, Device{Driver: "qmi", Device: port.Path, Name: name})
+				devices = append(devices, Device{Driver: DriverQMI, Device: port.Path, Name: name})
 			}
 		}
 	}
@@ -122,8 +125,8 @@ func modemName(m modem.Device) string {
 
 // Resolve accepts a complete explicit target even when discovery is unavailable.
 // Slot zero selects the driver's default.
-func Resolve(devices []Device, discoveryErr error, driver, device string, slot int) (Target, error) {
-	if driver != "" && driver != "qmi" && driver != "ccid" {
+func Resolve(devices []Device, discoveryErr error, driver Driver, device string, slot int) (Target, error) {
+	if driver != "" && !driver.Valid() {
 		return Target{}, fmt.Errorf("unknown driver %q", driver)
 	}
 	if driver != "" && device != "" {
@@ -159,11 +162,11 @@ func (t Target) WithSlot(slot int) (Target, error) {
 		return Target{}, errors.New("device name or path is required")
 	}
 	switch t.Driver {
-	case "ccid":
+	case DriverCCID:
 		if slot != 0 {
 			return Target{}, errors.New("--slot applies to QMI devices only")
 		}
-	case "qmi":
+	case DriverQMI:
 		if slot == 0 {
 			slot = 1
 		}
@@ -177,13 +180,13 @@ func (t Target) WithSlot(slot int) (Target, error) {
 	return t, nil
 }
 
-func (Hardware) Open(target Target) (Session, error) {
+func (Hardware) Open(ctx context.Context, target Target) (Session, error) {
 	target, err := target.WithSlot(target.Slot)
 	if err != nil {
 		return nil, err
 	}
 	var ch driver.SmartCardChannel
-	if target.Driver == "ccid" {
+	if target.Driver == DriverCCID {
 		var highestPort, commandPort byte
 		if target.MEP != iso7816.SEP {
 			highestPort = 31
@@ -198,7 +201,7 @@ func (Hardware) Open(target Target) (Session, error) {
 			return nil, err
 		}
 	}
-	client, err := lpa.New(&lpa.Options{Channel: ch, Version: target.Version, RootCAs: target.RootCAs})
+	client, err := lpa.New(ctx, &lpa.Options{Channel: ch, Version: target.Version, RootCAs: target.RootCAs})
 	if err != nil {
 		return nil, err
 	}

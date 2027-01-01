@@ -97,8 +97,6 @@ type LoadBoundProfilePackageResponse struct {
 	Notification  *NotificationMetadata
 	FinalResult   *bertlv.TLV
 	SignedResult  *bertlv.TLV
-	// RPMPending reports a follow-up RPM operation announced by the download session.
-	RPMPending bool
 
 	aid     ISDPAID
 	failure *LoadBoundProfilePackageError

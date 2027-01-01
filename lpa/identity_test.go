@@ -9,6 +9,7 @@ import (
 
 	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/sgp22"
+	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 func TestAuthenticationCertificateRegisteredID(t *testing.T) {
@@ -68,12 +69,12 @@ func TestV2RejectsUnadvertisedCertificateData(t *testing.T) {
 	f.editInitiateReply = func(reply map[string]any) {
 		reply["otherCertsInChain"] = children(constructed(1), children(sequence))
 	}
-	if _, err := client.initiateAuthentication(address, "", ""); err == nil || f.authAPDU != nil {
+	if _, err := client.initiateAuthentication(t.Context(), address, "", ""); err == nil || f.authAPDU != nil {
 		t.Fatal("v2 client accepted an unadvertised certificate chain")
 	}
 
 	f.editInitiateReply, f.omitStapling = nil, false
-	if _, err := client.initiateAuthentication(address, "", ""); err == nil {
+	if _, err := client.initiateAuthentication(t.Context(), address, "", ""); err == nil {
 		t.Fatal("v2 client accepted unadvertised CRL stapling")
 	}
 }
@@ -82,7 +83,7 @@ func TestAuthenticationRequiresNegotiatedCRLList(t *testing.T) {
 	f := newDownloadFixture(t)
 	address := &url.URL{Scheme: "https", Host: "dp.example"}
 	f.editInitiateReply = func(reply map[string]any) { delete(reply, "crlList") }
-	if _, err := f.client().initiateAuthentication(address, "", ""); err == nil || f.authAPDU != nil {
+	if _, err := f.client().initiateAuthentication(t.Context(), address, "", ""); err == nil || f.authAPDU != nil {
 		t.Fatal("accepted a stapled session without a CRL list")
 	}
 }
@@ -94,19 +95,19 @@ func TestDeviceChangeResultsDependOnAuthenticationContext(t *testing.T) {
 		Signed4:       children(sequence, value(primitive(0), session.id)),
 		Signature4:    signature(),
 	}
-	for _, contextKind := range []authenticationContext{deviceChangeAuthentication, profileRecoveryAuthentication} {
-		reply, err := session.finishAuthentication(&serverAuthentication{ContextKind: contextKind}, wire, sgp22.CancelSessionReasonUndefined)
+	for _, contextKind := range []sgp22v3.AuthenticationContext{sgp22v3.ContextDeviceChange, sgp22v3.ContextProfileRecovery} {
+		reply, err := session.finishAuthentication(t.Context(), &serverAuthentication{ContextKind: contextKind}, wire, sgp22.CancelSessionReasonUndefined)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, isRecovery := reply.operation.(profileRecoveryAuthorization)
 		_, isTransfer := reply.operation.(deviceChangeAuthorization)
-		if isRecovery != (contextKind == profileRecoveryAuthentication) || isTransfer != (contextKind == deviceChangeAuthentication) {
+		if isRecovery != (contextKind == sgp22v3.ContextProfileRecovery) || isTransfer != (contextKind == sgp22v3.ContextDeviceChange) {
 			t.Fatalf("context %d produced %T", contextKind, reply.operation)
 		}
 	}
 	result := signedOperation{kind: signedDeviceChangeWait}
-	if _, err := session.validateOperation(&serverAuthentication{ContextKind: profileRecoveryAuthentication}, new(sgp22.AuthenticateClientResponse), result); err == nil {
+	if _, err := session.validateOperation(&serverAuthentication{ContextKind: sgp22v3.ContextProfileRecovery}, new(sgp22.AuthenticateClientResponse), result); err == nil {
 		t.Fatal("accepted a transfer wait response for profile recovery")
 	}
 }

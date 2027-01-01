@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -56,7 +57,8 @@ func TestResolve(t *testing.T) {
 		name           string
 		devices        []Device
 		enumerationErr error
-		driver, device string
+		driver         Driver
+		device         string
 		slot           int
 		want           Target
 		wantError      bool
@@ -87,7 +89,7 @@ type switchCard struct {
 	requests []*sgp22v3.ProfileOperationRequest
 }
 
-func (card *switchCard) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+func (card *switchCard) Transmit(ctx context.Context, request bertlv.Marshaler, response bertlv.Unmarshaler) error {
 	req := request.(*sgp22v3.ProfileOperationRequest)
 	card.requests = append(card.requests, req)
 	return response.UnmarshalBERTLV(bertlv.NewChildren(
@@ -124,13 +126,13 @@ func TestSwitchRequestsRefreshWithSelectedICCID(t *testing.T) {
 func TestProfileSwitchPortAssignment(t *testing.T) {
 	const id = "8944476500001224158"
 	for _, tc := range []struct {
-		mode          string
+		mode          iso7816.MEPMode
 		port, command int
 		wantTarget    bool
 	}{
-		{"a1", 1, 1, true}, {"a2", -1, 2, false}, {"b", 0, 0, false},
+		{iso7816.MEPA1, 1, 1, true}, {iso7816.MEPA2, -1, 2, false}, {iso7816.MEPB, 0, 0, false},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.mode.String(), func(t *testing.T) {
 			target, err := (Target{Device: Device{Driver: "ccid", Device: "Reader"}}).WithPort(tc.mode, tc.port)
 			if err != nil {
 				t.Fatal(err)
@@ -144,7 +146,7 @@ func TestProfileSwitchPortAssignment(t *testing.T) {
 			if err != nil || port == nil || int(*port) != tc.command {
 				t.Fatalf("returned port %v, err %v", port, err)
 			}
-			if (card.req.TargetPort != nil) != tc.wantTarget || (card.req.TargetPort != nil && int(*card.req.TargetPort) != tc.port) || (card.req.Refresh && tc.mode == "a2") {
+			if (card.req.TargetPort != nil) != tc.wantTarget || (card.req.TargetPort != nil && int(*card.req.TargetPort) != tc.port) || (card.req.Refresh && tc.mode == iso7816.MEPA2) {
 				t.Fatalf("bad port or refresh: %+v", card.req)
 			}
 		})
@@ -167,7 +169,7 @@ type portSwitchCard struct {
 	req      *sgp22v3.ProfileOperationRequest
 }
 
-func (c *portSwitchCard) Transmit(req bertlv.Marshaler, out bertlv.Unmarshaler) error {
+func (c *portSwitchCard) Transmit(ctx context.Context, req bertlv.Marshaler, out bertlv.Unmarshaler) error {
 	c.req = req.(*sgp22v3.ProfileOperationRequest)
 	children := []*bertlv.TLV{bertlv.NewValue(bertlv.ContextSpecific.Primitive(0), []byte{0})}
 	if c.assigned != 0 {

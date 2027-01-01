@@ -122,22 +122,20 @@ func (s RecoveryFiles) sync() error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-func (s *cardSession) Recover(ctx context.Context, iccid string, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) (InstallResult, error) {
+func (s *cardSession) Recover(ctx context.Context, iccid string, opts *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	store, err := OpenRecoveryFiles()
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	id, err := sgp22.NewICCID(iccid)
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
 	options, err := s.terminalOptions(opts)
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
-	rpm.TargetPort = s.target.Port
-	result, err := s.client.RecoverProfileWithRPM(ctx, store, id, options, rpm)
-	return managementOutcome(result, err), err
+	return s.client.RecoverProfile(ctx, store, id, options)
 }
 
 func (s RecoveryFiles) handoffs() RecoveryFiles {

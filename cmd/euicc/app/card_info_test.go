@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -66,7 +67,7 @@ func TestFormatStorageSize(t *testing.T) {
 
 type partialInfoCard struct{ sgp22.Transmitter }
 
-func (partialInfoCard) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+func (partialInfoCard) Transmit(ctx context.Context, request bertlv.Marshaler, response bertlv.Unmarshaler) error {
 	if _, ok := request.(*sgp22v3.EuiccConfiguredAddressesRequest); !ok {
 		return errors.New("unsupported")
 	}
@@ -76,7 +77,7 @@ func (partialInfoCard) Transmit(request bertlv.Marshaler, response bertlv.Unmars
 
 func TestCardInfoPartialResponse(t *testing.T) {
 	s := &cardSession{client: &lpa.Client{APDU: partialInfoCard{}}}
-	info, err := s.CardInfo()
+	info, err := s.CardInfo(t.Context())
 	if err == nil || len(info.ReadErrors) != 3 || info.Addresses == nil || info.Addresses.RootSMDS != "root.example" {
 		t.Fatalf("%+v: %v", info, err)
 	}

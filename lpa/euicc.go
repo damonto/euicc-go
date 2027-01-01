@@ -113,7 +113,7 @@ func (opts *Options) Normalize() error {
 }
 
 // New creates a new LPA client with the given options.
-func New(opts *Options) (*Client, error) {
+func New(ctx context.Context, opts *Options) (*Client, error) {
 	var c Client
 	var err error
 	if err := opts.Normalize(); err != nil {
@@ -124,7 +124,7 @@ func New(opts *Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.transmitter, err = driver.NewTransmitter(opts.Logger, opts.Channel, opts.AID, opts.MSS); err != nil {
+	if c.transmitter, err = driver.NewTransmitter(ctx, opts.Logger, opts.Channel, opts.AID, opts.MSS); err != nil {
 		return nil, err
 	}
 	c.APDU = c.transmitter

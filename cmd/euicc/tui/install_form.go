@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strings"
@@ -38,7 +39,7 @@ func (f *downloadForm) acceptPayload(text string) bool {
 	return true
 }
 
-func (f *downloadForm) activationCode(version lpa.Version) (string, error) {
+func (f *downloadForm) activationCode(version lpa.Version) (*lpa.ActivationCode, error) {
 	ac := lpa.ActivationCode{
 		SMDP:       &url.URL{Scheme: "https", Host: strings.TrimSpace(f.host)},
 		MatchingID: strings.TrimSpace(f.matching),
@@ -46,17 +47,18 @@ func (f *downloadForm) activationCode(version lpa.Version) (string, error) {
 	if f.payload != nil && strings.EqualFold(f.payload.SMDP.Host, ac.SMDP.Host) {
 		if f.payload.MatchingID == ac.MatchingID {
 			if f.payload.DeleteNotificationForDC != nil && version != lpa.V3 {
-				return "", errUseV3
+				return nil, errUseV3
 			}
-			encoded, err := f.payload.MarshalText()
-			return string(encoded), err
+			return f.payload, nil
 		}
 		ac.CIIndicator = f.payload.CIIndicator
 		ac.OID = f.payload.OID
 		ac.ConfirmationCodeRequired = f.payload.ConfirmationCodeRequired
 	}
-	text, err := ac.MarshalText()
-	return string(text), err
+	if _, err := ac.MarshalText(); err != nil {
+		return nil, err
+	}
+	return &ac, nil
 }
 
 func (f *downloadForm) current() *string {
@@ -106,8 +108,8 @@ func (f *downloadForm) submit(flow *installFlow, version lpa.Version) bool {
 			break
 		}
 	}
-	if flow.rpm && f.host == "" && f.matching == "" && f.confirmation == "" {
-		flow.host, flow.activation = "", ""
+	if flow.operation == rpmOperation && f.host == "" && f.matching == "" && f.confirmation == "" {
+		flow.host, flow.activation = "", nil
 		return true
 	}
 	if f.host == "" {
@@ -120,7 +122,7 @@ func (f *downloadForm) submit(flow *installFlow, version lpa.Version) bool {
 		flow.status = err.Error()
 		return false
 	}
-	flow.host, flow.activation = f.host, ac
+	flow.host, flow.activation = ac.SMDP.Host, ac
 	return true
 }
 
@@ -128,27 +130,27 @@ func (m *model) downloadFields(width, height int) []string {
 	f := m.install
 	labels := [downloadFieldCount]string{"SM-DP+ address", "Activation Code (matching ID)", "Confirmation Code (optional)"}
 	placeholders := [downloadFieldCount]string{"smdp.example.com", "Operator token or full LPA code", "Ask during download if needed"}
-	if f.rpm {
+	if f.operation == rpmOperation {
 		placeholders[hostField] = "Leave empty to use the configured SM-DP+"
 	}
 	var rows []string
 	compact := height < 2*downloadFieldCount+2
 	for i, value := range [...]string{f.form.host, f.form.matching, f.form.confirmation} {
-		if f.rpm && i == confirmationField {
+		if f.operation == rpmOperation && i == confirmationField {
 			break
 		}
 		if value != "" && (i != hostField || strings.Contains(value, "$") || strings.HasPrefix(value, "LPA:")) {
 			value = strings.Repeat("•", min(width, utf8.RuneCountInString(value)))
 		}
 		focused := i == f.form.focus
-		marker, role := "  ", "muted"
+		marker, role := "  ", styleMuted
 		if focused {
-			marker, role = "▸ ", "accent"
+			marker, role = "▸ ", styleAccent
 		}
 		if value == "" {
-			value = m.paint("muted", placeholders[i])
+			value = m.paint(styleMuted, placeholders[i])
 			if focused {
-				value = m.paint("accent", "▏") + value
+				value = m.paint(styleAccent, "▏") + value
 			}
 		} else if focused {
 			value = m.inputLine(value, max(1, width-4))
@@ -160,7 +162,7 @@ func (m *model) downloadFields(width, height int) []string {
 		}
 	}
 	if f.status != "" {
-		rows = append([]string{m.paint("warn", clean(f.status))}, rows...)
+		rows = append([]string{m.paint(styleWarn, clean(f.status))}, rows...)
 	}
 	if len(rows) > height {
 		first := min(f.form.focus, len(rows)-height)
@@ -177,9 +179,6 @@ func (m *model) downloadFields(width, height int) []string {
 func (m *model) installProgress(width, height int) []string {
 	f := m.install
 	stage := f.stage
-	if stage == "" {
-		stage = lpa.DownloadStage(f.status)
-	}
 	stages := []lpa.DownloadStage{lpa.DownloadStageAuthenticateClient, lpa.DownloadStagePrepareDownload, lpa.DownloadStageInstall}
 	index := -1
 	for i, s := range stages {
@@ -188,22 +187,25 @@ func (m *model) installProgress(width, height int) []string {
 			break
 		}
 	}
-	if height < 2 || index < 0 {
-		return []string{m.paint("accent", clean(f.status))}
+	if index < 0 {
+		return []string{m.paint(styleAccent, clean(f.status))}
+	}
+	if height < 2 {
+		return []string{m.paint(styleAccent, cmp.Or(clean(f.status), string(stage)))}
 	}
 	segment := max(1, (min(width, 56)-2)/len(stages))
 	bar := make([]string, len(stages))
 	for i := range stages {
-		role, glyph := "muted", "░"
+		role, glyph := styleMuted, "░"
 		if i < index {
-			role, glyph = "good", "█"
+			role, glyph = styleGood, "█"
 		} else if i == index {
-			role, glyph = "accent", "▓"
+			role, glyph = styleAccent, "▓"
 		}
 		bar[i] = m.paint(role, strings.Repeat(glyph, segment))
 	}
-	lines := []string{m.paint("title", string(stage)), strings.Join(bar, " "), m.paint("muted", fmt.Sprintf("Stage %d of %d", index+1, len(stages)))}
-	if f.status != "" && f.status != string(stage) {
+	lines := []string{m.paint(styleTitle, string(stage)), strings.Join(bar, " "), m.paint(styleMuted, fmt.Sprintf("Stage %d of %d", index+1, len(stages)))}
+	if f.status != "" {
 		lines = append(lines, clean(f.status))
 	}
 	if f.host != "" {
@@ -225,9 +227,9 @@ func (m *model) installCodePrompt(width, height int) []string {
 		inside = min(52, width-6)
 	}
 	mask := strings.Repeat("•", min(inside, utf8.RuneCountInString(f.input)))
-	rows := []string{m.paint("title", title), m.inputLine(mask, inside)}
+	rows := []string{m.paint(styleTitle, title), m.inputLine(mask, inside)}
 	if f.status != "" {
-		rows = append(rows, m.paint("warn", clean(f.status)))
+		rows = append(rows, m.paint(styleWarn, clean(f.status)))
 	}
 	if height >= 5 {
 		rows = append(rows, " ")
@@ -238,9 +240,9 @@ func (m *model) installCodePrompt(width, height int) []string {
 	}
 	indent := strings.Repeat(" ", (width-inside-4)/2)
 	box := make([]string, min(2, (height-len(rows)-2)/2))
-	box = append(box, indent+m.paint("rule", "╭"+strings.Repeat("─", inside+2)+"╮"))
+	box = append(box, indent+m.paint(styleRule, "╭"+strings.Repeat("─", inside+2)+"╮"))
 	for _, row := range rows {
-		box = append(box, indent+m.paint("rule", "│ ")+fit(row, inside)+m.paint("rule", " │"))
+		box = append(box, indent+m.paint(styleRule, "│ ")+fit(row, inside)+m.paint(styleRule, " │"))
 	}
-	return append(box, indent+m.paint("rule", "╰"+strings.Repeat("─", inside+2)+"╯"))
+	return append(box, indent+m.paint(styleRule, "╰"+strings.Repeat("─", inside+2)+"╯"))
 }

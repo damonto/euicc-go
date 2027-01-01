@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
@@ -16,28 +17,30 @@ import (
 
 type workflowCard struct {
 	app.Session
-	deleted, activation, confirmation string
-	event                             sgp22.EventEntry
-	strong                            bool
+	deleted, confirmation string
+	activation            *lpa.ActivationCode
+	receipt               *sgp22.LoadBoundProfilePackageResponse
+	event                 sgp22.EventEntry
+	strong                bool
 }
 
-func (c *workflowCard) Delete(id string) error { c.deleted = id; return nil }
-func (c *workflowCard) Download(ctx context.Context, code string, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
+func (c *workflowCard) Delete(ctx context.Context, id string) error { c.deleted = id; return nil }
+func (c *workflowCard) Download(ctx context.Context, code *lpa.ActivationCode, opts *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	c.activation = code
 	opts.OnProgress(lpa.DownloadStageAuthenticateClient)
 	if err := opts.Confirm(ctx, &sgp22.ProfileInfo{ProfileName: "Travel", ServiceProviderName: "Carrier", V3: sgp22.ProfileV3Fields{ServiceProviderMessage: &sgp22.LocalisedTextMessage{LanguageTag: "en", Message: "Carrier terms\nconfirm"}}}, c.strong); err != nil {
-		return app.InstallResult{}, err
+		return nil, err
 	}
 	var err error
 	c.confirmation, err = opts.GetConfirmationCode(ctx)
 	if err != nil {
-		return app.InstallResult{}, err
+		return nil, err
 	}
-	return app.InstallResult{Installed: true, NotificationPending: true, ISDPAID: "01"}, lpa.ErrNotificationPending
+	return &lpa.ProfileResult{Installed: true, Installation: c.receipt}, &lpa.OperationError{Notification: errors.New("recipient offline")}
 }
-func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22.EventEntry, opts *lpa.DownloadOptions, _ lpa.RPMOptions) ([]sgp22.EventEntry, app.InstallResult, error) {
+func (c *workflowCard) ProcessEvent(ctx context.Context, e sgp22.EventEntry, opts *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	c.event = e
-	return []sgp22.EventEntry{{Address: "next.example.com", EventID: "next"}}, app.InstallResult{}, nil
+	return &lpa.ProfileResult{Events: []sgp22.EventEntry{{Address: "next.example.com", EventID: "next"}}}, nil
 }
 
 func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
@@ -47,13 +50,25 @@ func TestDownloadUsesArgumentsAndReportsPendingReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, diag bytes.Buffer
-	card := &workflowCard{}
+	constructed, primitive := bertlv.ContextSpecific.Constructed, bertlv.ContextSpecific.Primitive
+	notification := bertlv.NewChildren(constructed(47),
+		bertlv.NewValue(primitive(0), []byte{1}),
+		bertlv.NewValue(primitive(1), []byte{4, 0x80}),
+		bertlv.NewValue(bertlv.Universal.Primitive(12), []byte("dp.example")))
+	success := bertlv.NewChildren(constructed(0), bertlv.NewValue(sgp22.TagISDPAID, []byte{1, 2, 3, 4, 5}))
+	data := bertlv.NewChildren(constructed(39), bertlv.NewValue(primitive(0), []byte{1}), notification,
+		bertlv.NewValue(bertlv.Universal.Primitive(6), []byte{42, 3}), bertlv.NewChildren(constructed(2), success))
+	card := &workflowCard{receipt: new(sgp22.LoadBoundProfilePackageResponse)}
+	if err := card.receipt.UnmarshalBERTLV(bertlv.NewChildren(constructed(55), data, bertlv.NewValue(bertlv.Application.Primitive(55), make([]byte, 64)))); err != nil {
+		t.Fatal(err)
+	}
 	err = c.execute(t.Context(), card, strings.NewReader("y\n"), &out, &diag)
-	if !errors.Is(err, lpa.ErrNotificationPending) || card.activation != "LPA:1$dp.example$SECRET-ID" || card.confirmation != "secret-operator-code" {
+	if !errors.Is(err, lpa.ErrNotificationPending) || card.activation == nil || card.activation.SMDP.Host != "dp.example" ||
+		card.activation.MatchingID != "SECRET-ID" || card.confirmation != "secret-operator-code" {
 		t.Fatalf("download arguments or receipt error: %v", err)
 	}
-	var result app.InstallResult
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Installed || result.ISDPAID != "01" || !result.NotificationPending {
+	var result profileReport
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Installed || result.ISDPAID != "0102030405" || !result.NotificationPending {
 		t.Fatalf("installation result %q", out.String())
 	}
 	if !strings.Contains(diag.String(), "notification send") || !strings.Contains(diag.String(), "Travel from Carrier") {
@@ -136,7 +151,7 @@ func TestFollowNestedDiscoveryEvent(t *testing.T) {
 	}
 	var out bytes.Buffer
 	card := &workflowCard{}
-	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || card.event.SourceOID != "1.2.3" || card.event.EventType != 2 {
+	if err := c.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); err != nil || card.event.Address != "root.example.com" || card.event.EventID != "first" || card.event.SourceOID != "1.2.3" || card.event.EventType != sgp22.EventRPM {
 		t.Fatalf("discovery event: %q %v", out.String(), err)
 	}
 	var events []sgp22.EventEntry
@@ -257,7 +272,7 @@ type partialRPMCard struct {
 	err     error
 }
 
-func (card partialRPMCard) RunRPM(context.Context, string, lpa.RPMOptions) ([]lpa.RPMResult, error) {
+func (card partialRPMCard) RunRPM(context.Context, *lpa.ActivationCode, lpa.DeviceInfo, lpa.RPMOptions) ([]lpa.RPMResult, error) {
 	return card.results, card.err
 }
 
@@ -269,14 +284,14 @@ func TestPartialRPMReport(t *testing.T) {
 	}
 	failure := errors.New("command failed")
 	card := partialRPMCard{err: failure, results: []lpa.RPMResult{{
-		Commands: []lpa.RPMCommand{{Action: "list"}, {Action: "disable", ICCID: iccid}, {Action: "list"}},
+		Commands: []lpa.RPMCommand{{Action: lpa.RPMList}, {Action: lpa.RPMDisable, ICCID: iccid}, {Action: lpa.RPMList}},
 		Outcomes: []lpa.RPMOutcome{
-			{Action: "list", Profiles: []*sgp22.ProfileInfo{{ICCID: id}}},
-			{Action: "disable", ICCID: iccid, Code: 2},
+			{Action: lpa.RPMList, Profiles: []*sgp22.ProfileInfo{{ICCID: id}}},
+			{Action: lpa.RPMDisable, ICCID: iccid, Code: 2},
 		},
 	}}}
 	var out bytes.Buffer
-	cmd := Command{name: "rpm run"}
+	cmd := Command{name: cmdRpmRun}
 	if err := cmd.execute(t.Context(), card, strings.NewReader(""), &out, io.Discard); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
@@ -287,7 +302,7 @@ func TestPartialRPMReport(t *testing.T) {
 		t.Fatalf("partial RPM report: %s", out.String())
 	}
 	list, disable := report.RPM[0].Outcomes[0], report.RPM[0].Outcomes[1]
-	if list.Action != "list" || len(list.ProfileICCIDs) != 1 || list.ProfileICCIDs[0] != iccid || disable.Action != "disable" || disable.ICCID != iccid || disable.Code != 2 {
+	if list.Action != lpa.RPMList || len(list.ProfileICCIDs) != 1 || list.ProfileICCIDs[0] != iccid || disable.Action != lpa.RPMDisable || disable.ICCID != iccid || disable.Code != 2 {
 		t.Fatalf("RPM outcomes: %s", out.String())
 	}
 	reader, writer := io.Pipe()
@@ -304,8 +319,10 @@ type resetCard struct {
 	requests []sgp22.EuiccMemoryResetRequest
 }
 
-func (c *resetCard) EID() (string, error) { return "89000000000000000000000000000001", nil }
-func (c *resetCard) MemoryReset(req sgp22.EuiccMemoryResetRequest) error {
+func (c *resetCard) EID(context.Context) (string, error) {
+	return "89000000000000000000000000000001", nil
+}
+func (c *resetCard) MemoryReset(ctx context.Context, req sgp22.EuiccMemoryResetRequest) error {
 	c.requests = append(c.requests, req)
 	return nil
 }
@@ -324,7 +341,7 @@ func TestResetRequiresSelectedOperationsAndCardEID(t *testing.T) {
 			t.Fatalf("reset after rejected confirmation: %v", err)
 		}
 	}
-	eid, _ := card.EID()
+	eid, _ := card.EID(t.Context())
 	if err := cmd.execute(t.Context(), card, strings.NewReader("y\n"+eid+"\n"), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}

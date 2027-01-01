@@ -20,7 +20,7 @@ type profilePollingFixture struct {
 	key     []byte
 }
 
-func (f *profilePollingFixture) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+func (f *profilePollingFixture) Transmit(ctx context.Context, request bertlv.Marshaler, response bertlv.Unmarshaler) error {
 	switch r := request.(type) {
 	case *sgp22v3.ProfileInfoListRequest:
 		if r.SearchCriteria == nil || !bytes.Equal(r.SearchCriteria.Value, f.id) || !slices.ContainsFunc(r.Tags, sgp22v3.TagRPMConfiguration.Equal) {
@@ -33,11 +33,11 @@ func (f *profilePollingFixture) Transmit(request bertlv.Marshaler, response bert
 		if len(r.MatchingID) != 0 && (r.MatchingIDSource == nil || !r.MatchingIDSource.Tag.Equal(primitive(2)) || !bytes.Equal(r.MatchingIDSource.Value, []byte{42, 3})) {
 			return errors.New("discovery event lost its signed issuer OID")
 		}
-		if r.Operation != 2 || !bytes.Equal(r.ICCID, f.id) {
+		if r.Operation != sgp22v3.OperationRPM || !bytes.Equal(r.ICCID, f.id) {
 			return errors.New("authentication did not bind the selected ICCID and RPM operation")
 		}
 	}
-	return f.rpmFixture.Transmit(request, response)
+	return f.rpmFixture.Transmit(ctx, request, response)
 }
 
 func (f *profilePollingFixture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -65,7 +65,7 @@ func TestPollProfile(t *testing.T) {
 		f.eventType = 2
 		c := f.client()
 		c.APDU, c.HTTP.Client.Transport = f, f
-		result, err := c.PollProfile(t.Context(), f.id, RPMOptions{Device: f.options().Device, Confirm: func(context.Context, []RPMCommand) error { return nil }})
+		result, err := c.PollProfile(t.Context(), f.id, f.options().Device, RPMOptions{Confirm: func(context.Context, []RPMCommand) error { return nil }})
 		if (err != nil) != (tc.key != 0) || (tc.key == 0 && len(result) != 1) || f.pinnedRequests != len(tc.wantIDs) || !slices.Equal(f.matchingIDs, tc.wantIDs) || !slices.Equal(f.matchingSources, tc.wantSources) {
 			t.Fatalf("host=%s key=%d err=%v results=%d sources=%v ids=%v pins=%d", tc.host, tc.key, err, len(result), f.matchingSources, f.matchingIDs, f.pinnedRequests)
 		}

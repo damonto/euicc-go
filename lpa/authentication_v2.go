@@ -2,14 +2,15 @@ package lpa
 
 import (
 	"bytes"
+	"context"
 	"errors"
 
 	"github.com/damonto/euicc-go/sgp22"
 	sgp22v2 "github.com/damonto/euicc-go/sgp22/v2"
 )
 
-func (c *Client) authenticateServerV2(r *serverAuthentication) (*sgp22.AuthenticateClientRequest, error) {
-	return sgp22.InvokeAPDU(c.APDU, &sgp22v2.AuthenticateServerRequest{
+func (c *Client) authenticateServerV2(ctx context.Context, r *serverAuthentication) (*sgp22.AuthenticateClientRequest, error) {
+	return sgp22.InvokeAPDU(ctx, c.APDU, &sgp22v2.AuthenticateServerRequest{
 		CardCapabilities: r.session.cardCaps,
 		TransactionID:    r.TransactionID,
 		Signed1:          r.Signed1,
@@ -23,19 +24,19 @@ func (c *Client) authenticateServerV2(r *serverAuthentication) (*sgp22.Authentic
 }
 
 // A v2 discovery event can point to either another SM-DS or an SM-DP+.
-func (request *serverAuthentication) authenticateDiscoveryV2() (*authenticatedSession, error) {
+func (request *serverAuthentication) authenticateDiscoveryV2(ctx context.Context) (*authenticatedSession, error) {
 	const cancelReason = sgp22.CancelSessionReasonUndefined
 	session := request.session
-	resp, err := request.exchange(cancelReason)
+	resp, err := request.exchange(ctx, cancelReason)
 	if err != nil {
 		return nil, err
 	}
 	if resp.EventEntries == nil {
-		return session.finishAuthentication(request, resp, cancelReason)
+		return session.finishAuthentication(ctx, request, resp, cancelReason)
 	}
 	events, err := validateV2EventList(resp, session.id)
 	if err != nil {
-		return nil, session.cancel(cancelReason, err)
+		return nil, session.cancel(ctx, cancelReason, err)
 	}
 	return &authenticatedSession{rspSession: session, operation: events}, nil
 }
@@ -58,7 +59,7 @@ func validateV2EventList(resp *sgp22.AuthenticateClientResponse, id []byte) (dis
 		if event == nil || event.EventID == "" || !validFQDN(event.Address) {
 			return nil, errors.New("invalid SM-DS event")
 		}
-		entries[i] = &sgp22.EventEntry{EventID: event.EventID, Address: event.Address}
+		entries[i] = sgp22.EventEntry{EventID: event.EventID, Address: event.Address}
 	}
 	return entries, nil
 }

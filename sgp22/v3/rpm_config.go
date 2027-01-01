@@ -8,7 +8,12 @@ import (
 	"github.com/damonto/euicc-go/sgp22"
 )
 
-var TagRPMConfiguration = bertlv.ContextSpecific.Constructed(26)
+var (
+	TagRPMConfiguration        = bertlv.ContextSpecific.Constructed(26)
+	TagHRIServerAddress        = bertlv.ContextSpecific.Primitive(27)
+	TagLPRConfiguration        = bertlv.ContextSpecific.Constructed(28)
+	TagEnterpriseConfiguration = bertlv.ContextSpecific.Constructed(29)
+)
 
 type RPMConfiguration = sgp22.RPMConfiguration
 type ManagingDP = sgp22.ManagingDP

@@ -22,7 +22,7 @@ func TestSignedEventVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	events, err := DecodeEventList(&signed)
-	if err != nil || len(events) != 1 || events[0].Address != "esim.example" || events[0].EventID != "A" || events[0].EventType != 2 {
+	if err != nil || len(events) != 1 || events[0].Address != "esim.example" || events[0].EventID != "A" || events[0].EventType != sgp22.EventRPM {
 		t.Fatalf("events = %+v, err = %v", events, err)
 	}
 }
@@ -56,6 +56,35 @@ func TestV3LPAWireCapabilities(t *testing.T) {
 	want, _ := hex.DecodeString("a119800401020304a10b8b030301008c01008d01008400850202c4")
 	if !bytes.Equal(data, want) {
 		t.Fatalf("DeviceInfo %x, want %x", data, want)
+	}
+}
+
+func TestV3RSPOperationEncoding(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		operation RSPOperation
+		want      []byte
+	}{
+		{"default", 0, nil},
+		{"download", OperationDownload, nil},
+		{"RPM", OperationRPM, []byte{6, 0x40}},
+		{"download and RPM", OperationDownload | OperationRPM, []byte{6, 0xc0}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := AuthenticateServerRequest{IMEI: IMEI{1, 2, 3, 4}, Operation: test.operation}
+			wire, err := request.MarshalBERTLV()
+			if err != nil {
+				t.Fatal(err)
+			}
+			field := wire.Select(bertlv.ContextSpecific.Constructed(0), bertlv.ContextSpecific.Primitive(2))
+			if test.want == nil {
+				if field != nil {
+					t.Fatalf("unexpected operation field %x", field.Value)
+				}
+			} else if field == nil || !bytes.Equal(field.Value, test.want) {
+				t.Fatalf("operation field %v, want %x", field, test.want)
+			}
+		})
 	}
 }
 

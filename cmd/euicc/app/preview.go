@@ -9,6 +9,7 @@ import (
 
 	euiccqcom "github.com/damonto/euicc-go/driver/qcom"
 	"github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 	modemqmi "github.com/damonto/wwan-go/modem/qmi"
 	"github.com/damonto/wwan-go/qcom"
 	"github.com/damonto/wwan-go/qcom/idl/uim"
@@ -42,7 +43,7 @@ func (h Hardware) PreviewProfiles(ctx context.Context, target Target) ([]ActiveP
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	allSlots := target.Driver == "qmi" && target.Slot == 0
+	allSlots := target.Driver == DriverQMI && target.Slot == 0
 	target, err := target.WithSlot(target.Slot)
 	if err != nil {
 		return nil, err
@@ -111,10 +112,10 @@ func readSIMSlots(ctx context.Context, device Device) ([]modemqmi.SIMSlot, error
 func (h Hardware) previewSlot(ctx context.Context, target Target) ([]ActiveProfile, error) {
 	var session Session
 	var err error
-	if target.Driver == "qmi" {
+	if target.Driver == DriverQMI {
 		session, err = openQMIPreview(ctx, target)
 	} else {
-		session, err = h.Open(target)
+		session, err = h.Open(ctx, target)
 	}
 	if err != nil {
 		return nil, err
@@ -122,7 +123,7 @@ func (h Hardware) previewSlot(ctx context.Context, target Target) ([]ActiveProfi
 	if err := ctx.Err(); err != nil {
 		return nil, previewError(nil, err, session.Close())
 	}
-	profiles, readErr := session.Profiles()
+	profiles, readErr := session.Profiles(ctx)
 	return activeProfiles(profiles, target.Slot), previewError(readErr, ctx.Err(), session.Close())
 }
 
@@ -136,7 +137,7 @@ func previewError(readErr, ctxErr, closeErr error) error {
 func activeProfiles(profiles []Profile, slot int) []ActiveProfile {
 	var active []ActiveProfile
 	for _, p := range profiles {
-		if p.State == "enabled" {
+		if p.State == sgp22.ProfileEnabled {
 			active = append(active, ActiveProfile{Slot: slot, Name: p.Name, Nickname: p.Nickname, Provider: p.Provider, ICCID: p.ICCID})
 		}
 	}
@@ -166,11 +167,11 @@ func openQMIPreview(ctx context.Context, target Target) (Session, error) {
 	if err != nil {
 		return nil, errors.Join(err, modem.Close())
 	}
-	client, err := lpa.New(&lpa.Options{Channel: channel, Version: target.Version})
+	client, err := lpa.New(ctx, &lpa.Options{Channel: channel, Version: target.Version})
 	if err != nil {
 		return nil, errors.Join(err, channel.Disconnect())
 	}
-	return &cardSession{client: client}, nil
+	return &cardSession{client: client, target: target}, nil
 }
 
 // The QMI driver's Connect resolves the physical-to-logical slot mapping and

@@ -19,30 +19,23 @@ func (header *Header) FunctionExecutionStatus() *ExecutionStatus {
 	return header.ExecutionStatus
 }
 
+type ExecutionStatusCode string
+
+const (
+	StatusExecutedSuccess     ExecutionStatusCode = "Executed-Success"
+	StatusExecutedWithWarning ExecutionStatusCode = "Executed-WithWarning"
+	StatusFailed              ExecutionStatusCode = "Failed"
+	StatusExpired             ExecutionStatusCode = "Expired"
+)
+
 type ExecutionStatus struct {
-	Status         string          `json:"status,omitempty"`
-	StatusCodeData *StatusCodeData `json:"statusCodeData,omitempty"`
-}
-
-func (s *ExecutionStatus) ExecutedSuccess() bool {
-	return s != nil && s.Status == "Executed-Success"
-}
-
-func (s *ExecutionStatus) ExecutedWithWarning() bool {
-	return s != nil && s.Status == "Executed-WithWarning"
-}
-
-func (s *ExecutionStatus) Failed() bool {
-	return s != nil && s.Status == "Failed"
-}
-
-func (s *ExecutionStatus) Expired() bool {
-	return s != nil && s.Status == "Expired"
+	Status         ExecutionStatusCode `json:"status,omitempty"`
+	StatusCodeData *StatusCodeData     `json:"statusCodeData,omitempty"`
 }
 
 // ServerError carries the RSP execution status and optional status details.
 type ServerError struct {
-	Status  string
+	Status  ExecutionStatusCode
 	Details *StatusCodeData
 }
 
@@ -64,7 +57,7 @@ func (s *ExecutionStatus) Err() error {
 	if s == nil || s.Status == "" {
 		return errors.New("missing function execution status")
 	}
-	if s.ExecutedSuccess() {
+	if s.Status == StatusExecutedSuccess {
 		return nil
 	}
 	return &ServerError{Status: s.Status, Details: s.StatusCodeData}

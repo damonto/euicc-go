@@ -148,12 +148,12 @@ func TestV2AuthenticationPreservesCallerRequest(t *testing.T) {
 	device := DeviceInfo{IMEI: "356938035643809", Capabilities: sgp22.DeviceCapabilities{
 		Releases: map[sgp22.Capability][3]byte{sgp22.NR5GC: {3, 0, 0}},
 	}}
-	req, err := client.authenticationRequest(address, "", "", device, "")
+	req, err := client.authenticationRequest(t.Context(), address, "", "", device, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := bytes.Clone(req.IMEI)
-	resp, err := req.authenticate()
+	resp, err := req.authenticate(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestV3ClientRejectsRPMWithoutServerContext(t *testing.T) {
 	f := newV2DownloadFixture(t, true)
 	f.version = V3
 	ac := &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}, MatchingID: "RPM"}
-	_, err := f.client().RunRPM(t.Context(), ac, RPMOptions{Device: f.options().Device})
+	_, err := f.client().RunRPM(t.Context(), ac, f.options().Device, RPMOptions{})
 	if err == nil || f.initRequests != 1 || f.authAPDU != nil || f.segments != 0 {
 		t.Fatalf("err=%v auth=%v segments=%d", err, f.authAPDU, f.segments)
 	}
@@ -203,13 +203,11 @@ func TestV2RejectsV3OperationsBeforeIO(t *testing.T) {
 			t.Errorf("got %v, want ErrV3Required", err)
 		}
 	}
-	_, err := c.ProcessManagementEvent(ctx, sgp22.EventEntry{EventID: "event"}, &DownloadOptions{}, RPMOptions{})
+	_, err := c.ProcessEvent(ctx, sgp22.EventEntry{EventID: "event", EventType: 1}, &DownloadOptions{})
 	check(err)
-	_, _, err = c.ProcessEvent(ctx, sgp22.EventEntry{EventID: "event", EventType: 1}, &DownloadOptions{})
+	_, err = c.RunRPM(ctx, nil, DeviceInfo{}, RPMOptions{})
 	check(err)
-	_, err = c.RunRPM(ctx, nil, RPMOptions{})
-	check(err)
-	_, err = c.PollProfile(ctx, nil, RPMOptions{})
+	_, err = c.PollProfile(ctx, nil, DeviceInfo{}, RPMOptions{})
 	check(err)
 	_, err = c.TransferProfile(ctx, nil, TransferOptions{})
 	check(err)
@@ -227,7 +225,9 @@ func TestV2RejectsV3OperationsBeforeIO(t *testing.T) {
 
 func TestV2DownloadWithRPMOptions(t *testing.T) {
 	f := newV2DownloadFixture(t, true)
-	result, err := f.client().DownloadProfileWithRPM(t.Context(), nil, f.options(), RPMOptions{})
+	opts := f.options()
+	opts.RPM = &RPMOptions{}
+	result, err := f.client().DownloadProfile(t.Context(), nil, opts)
 	if err != nil || result == nil || result.Installation == nil || len(result.RPM) != 0 || f.notifications != 1 {
 		t.Fatalf("result=%v notifications=%d err=%v", result, f.notifications, err)
 	}
@@ -242,12 +242,12 @@ func TestV2CascadedDiscovery(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].EventID != "ALT" || events[0].Address != "alt.example" || events[0].EventType != 0 {
 		t.Fatalf("root events=%v err=%v", events, err)
 	}
-	events, result, err := client.ProcessEvent(t.Context(), *events[0], opts)
-	if err != nil || result != nil || len(events) != 1 || f.requestedBPP {
+	result, err := client.ProcessEvent(t.Context(), events[0], opts)
+	if err != nil || result == nil || result.Installation != nil || len(result.Events) != 1 || f.requestedBPP {
 		t.Fatalf("cascade events=%v result=%v err=%v", events, result, err)
 	}
-	events, result, err = client.ProcessEvent(t.Context(), *events[0], opts)
-	if err != nil || result == nil || events != nil || !slices.Equal(f.matchingIDs, []string{"", "ALT", "DOWNLOAD"}) {
+	result, err = client.ProcessEvent(t.Context(), result.Events[0], opts)
+	if err != nil || result == nil || !result.Installed || result.Events != nil || !slices.Equal(f.matchingIDs, []string{"", "ALT", "DOWNLOAD"}) {
 		t.Fatalf("result=%v matching IDs=%v err=%v", result, f.matchingIDs, err)
 	}
 }
@@ -362,13 +362,13 @@ func TestAuthenticateClientRequiresCommonContextForICCID(t *testing.T) {
 	f := newDownloadFixture(t)
 	client := f.client()
 	address := &url.URL{Scheme: "https", Host: "dp.example"}
-	req, err := client.authenticationRequest(address, "", "", f.options().Device, "")
+	req, err := client.authenticationRequest(t.Context(), address, "", "", f.options().Device, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.session.cardCaps[sgp22v3.RSPCommonAuthenticationV3] = false
 	req.ICCID = make(sgp22.ICCID, 10)
-	if _, err := req.authenticate(); err == nil || f.authAPDU != nil {
+	if _, err := req.authenticate(t.Context()); err == nil || f.authAPDU != nil {
 		t.Fatalf("ICCID sent without common authentication support: err=%v auth=%v", err, f.authAPDU)
 	}
 }

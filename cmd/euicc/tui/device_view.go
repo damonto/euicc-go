@@ -16,14 +16,14 @@ func (m *model) deviceList(width, height int) []string {
 		if i == m.cursor {
 			selected = len(lines)
 		}
-		label := strings.ToUpper(clean(d.Driver)) + "  " + clean(d.DisplayName())
+		label := strings.ToUpper(clean(string(d.Driver))) + "  " + clean(d.DisplayName())
 		if i == m.cursor {
-			lines = append(lines, m.paint("selected", fit("▸ "+label, width)))
+			lines = append(lines, m.paint(styleSelected, fit("▸ "+label, width)))
 		} else {
 			lines = append(lines, "  "+clip(label, width-2))
 		}
 		if d.Device != d.DisplayName() {
-			lines = append(lines, "  "+m.paint("muted", clean(d.Device)))
+			lines = append(lines, "  "+m.paint(styleMuted, clean(d.Device)))
 		}
 		target := m.previewTarget(d, 0)
 		lines = append(lines, m.activeProfileLines(target, width)...)
@@ -34,12 +34,12 @@ func (m *model) deviceList(width, height int) []string {
 	if height < 2 {
 		return body
 	}
-	return append([]string{m.paint("title", fmt.Sprintf("Available devices  ·  %d", len(m.devices)))}, body...)
+	return append([]string{m.paint(styleTitle, fmt.Sprintf("Available devices  ·  %d", len(m.devices)))}, body...)
 }
 
 func (m *model) slotPane(width int) []string {
 	d := m.target.Device
-	rows := []string{m.paint("title", "Choose QMI slot"), clean(d.DisplayName())}
+	rows := []string{m.paint(styleTitle, "Choose QMI slot"), clean(d.DisplayName())}
 	if d.Device != d.DisplayName() {
 		rows = append(rows, clean(d.Device))
 	}
@@ -47,7 +47,7 @@ func (m *model) slotPane(width int) []string {
 	for i, slot := range m.slots {
 		choices[i] = strconv.Itoa(slot)
 	}
-	rows = append(rows, m.paint("muted", "Slot  ·  "+strings.Join(choices, ", ")), m.inputLine(m.input, width))
+	rows = append(rows, m.paint(styleMuted, "Slot  ·  "+strings.Join(choices, ", ")), m.inputLine(m.input, width))
 	if slot, ok := m.inputSlot(); ok {
 		rows = append(rows, m.activeProfileLines(m.previewTarget(d, slot), width)...)
 	}
@@ -62,11 +62,11 @@ func (m *model) activeProfileLines(target app.Target, width int) []string {
 	preview, ok := m.devicePreviews[target]
 	switch {
 	case !ok:
-		return []string{"  " + m.paint("muted", prefix+"Reading active profiles…")}
+		return []string{"  " + m.paint(styleMuted, prefix+"Reading active profiles…")}
 	case preview.err != nil && len(preview.profiles) == 0:
-		return []string{"  " + m.paint("warn", prefix+"Active profile unavailable: "+clean(preview.err.Error()))}
+		return []string{"  " + m.paint(styleWarn, prefix+"Active profile unavailable: "+clean(preview.err.Error()))}
 	case len(preview.profiles) == 0:
-		return []string{"  " + m.paint("muted", prefix+"No active profile")}
+		return []string{"  " + m.paint(styleMuted, prefix+"No active profile")}
 	}
 	var rows []string
 	for _, p := range preview.profiles {
@@ -75,7 +75,7 @@ func (m *model) activeProfileLines(target app.Target, width int) []string {
 		}
 	}
 	if preview.err != nil {
-		rows = append(rows, "  "+m.paint("warn", clean(preview.err.Error())))
+		rows = append(rows, "  "+m.paint(styleWarn, clean(preview.err.Error())))
 	}
 	return rows
 }

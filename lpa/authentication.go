@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"net/url"
@@ -12,22 +13,14 @@ import (
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-type authenticationContext byte
-
-const (
-	commonAuthentication authenticationContext = iota
-	deviceChangeAuthentication
-	profileRecoveryAuthentication
-)
-
 // serverAuthentication holds the server offer and the local operation to
 // authenticate. IMEI is encoded for the client's selected edition.
 type serverAuthentication struct {
 	*sgp22.InitiateAuthenticationResponse
 	session                 rspSession
 	LPARSPCapability        *bertlv.TLV
-	ContextKind             authenticationContext
-	Operation               byte
+	ContextKind             sgp22v3.AuthenticationContext
+	Operation               sgp22v3.RSPOperation
 	ICCID                   sgp22.ICCID
 	TargetEID, TargetTAC    []byte
 	MatchingIDSource        *bertlv.TLV
@@ -37,12 +30,12 @@ type serverAuthentication struct {
 	Capabilities            sgp22.DeviceCapabilities
 }
 
-func (c *Client) authenticationRequest(address *url.URL, oid, matching string, device DeviceInfo, ciIndicator string) (*serverAuthentication, error) {
+func (c *Client) authenticationRequest(ctx context.Context, address *url.URL, oid, matching string, device DeviceInfo, ciIndicator string) (*serverAuthentication, error) {
 	id, err := device.identifier(c.version)
 	if err != nil {
 		return nil, err
 	}
-	req, err := c.initiateAuthentication(address, oid, ciIndicator)
+	req, err := c.initiateAuthentication(ctx, address, oid, ciIndicator)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +60,7 @@ type downloadAuthorization struct {
 	pendingRPMCI          string
 }
 
-type discoveryEvents []*sgp22.EventEntry
+type discoveryEvents []sgp22.EventEntry
 
 type rpmAuthorization struct {
 	signedPayload
@@ -95,56 +88,56 @@ type authenticatedSession struct {
 	operation authenticatedOperation
 }
 
-func (request *serverAuthentication) exchange(cancelReason sgp22.CancelSessionReason) (*sgp22.AuthenticateClientResponse, error) {
+func (request *serverAuthentication) exchange(ctx context.Context, cancelReason sgp22.CancelSessionReason) (*sgp22.AuthenticateClientResponse, error) {
 	session := request.session
-	card, err := session.authenticateServer(request)
+	card, err := session.authenticateServer(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := sgp22.InvokeHTTP(session.client.HTTP, session.address, card)
+	resp, err := sgp22.InvokeHTTP(ctx, session.client.HTTP, session.address, card)
 	if err != nil {
-		return nil, session.cancel(cancelReason, err)
+		return nil, session.cancel(ctx, cancelReason, err)
 	}
 	return resp, nil
 }
 
-func (request *serverAuthentication) authenticate() (*authenticatedSession, error) {
+func (request *serverAuthentication) authenticate(ctx context.Context) (*authenticatedSession, error) {
 	const cancelReason = sgp22v3.CancelSessionReasonSessionAborted
-	resp, err := request.exchange(cancelReason)
+	resp, err := request.exchange(ctx, cancelReason)
 	if err != nil {
 		return nil, err
 	}
-	return request.session.finishAuthentication(request, resp, cancelReason)
+	return request.session.finishAuthentication(ctx, request, resp, cancelReason)
 }
 
-func (session rspSession) authenticateServer(request *serverAuthentication) (*sgp22.AuthenticateClientRequest, error) {
-	needsCommonFields := request.Operation > 1 || len(request.ICCID) != 0
-	needsV3 := needsCommonFields || request.ContextKind != commonAuthentication || request.DeleteNotificationForDC != nil ||
+func (session rspSession) authenticateServer(ctx context.Context, request *serverAuthentication) (*sgp22.AuthenticateClientRequest, error) {
+	needsCommonFields := request.Operation&^sgp22v3.OperationDownload != 0 || len(request.ICCID) != 0
+	needsV3 := needsCommonFields || request.ContextKind != sgp22v3.ContextCommon || request.DeleteNotificationForDC != nil ||
 		request.TargetEID != nil || request.TargetTAC != nil
 	if session.client.version == V2 {
 		if needsV3 {
 			return nil, ErrV3Required
 		}
-		return session.client.authenticateServerV2(request)
+		return session.client.authenticateServerV2(ctx, request)
 	}
 	if needsV3 && session.serverCaps == nil {
 		return nil, errors.New("requested operation requires a signed v3 server context")
 	}
 	caps := session.cardCaps
-	if caps != nil && request.ContextKind != commonAuthentication && !caps.Has(sgp22v3.RSPDeviceChange) {
+	if caps != nil && request.ContextKind != sgp22v3.ContextCommon && !caps.Has(sgp22v3.RSPDeviceChange) {
 		return nil, errors.New("card does not support device change")
 	}
-	if caps != nil && request.Operation == 2 && !caps.Has(sgp22.RSPRemoteProfileManagement) {
+	if caps != nil && request.Operation == sgp22v3.OperationRPM && !caps.Has(sgp22.RSPRemoteProfileManagement) {
 		return nil, errors.New("card does not support RPM")
 	}
 	wire := request.v3CardRequest()
-	if request.ContextKind == commonAuthentication && (session.serverCaps == nil || caps != nil && !caps.Has(sgp22v3.RSPCommonAuthenticationV3)) {
+	if request.ContextKind == sgp22v3.ContextCommon && (session.serverCaps == nil || caps != nil && !caps.Has(sgp22v3.RSPCommonAuthenticationV3)) {
 		if needsCommonFields {
 			return nil, errors.New("card does not support v3 common authentication fields")
 		}
 		wire.MatchingIDSource = nil
 	}
-	return sgp22.InvokeAPDU(session.client.APDU, wire)
+	return sgp22.InvokeAPDU(ctx, session.client.APDU, wire)
 }
 
 func (r *serverAuthentication) v3CardRequest() *sgp22v3.AuthenticateServerRequest {
@@ -152,7 +145,7 @@ func (r *serverAuthentication) v3CardRequest() *sgp22v3.AuthenticateServerReques
 		CardCapabilities: r.session.cardCaps, LPARSPCapability: r.LPARSPCapability,
 		TransactionID: r.TransactionID, Signed1: r.Signed1, Signature1: r.Signature1,
 		UsedIssuer: r.UsedIssuer, Certificate: r.Certificate, OtherCertsInChain: r.OtherCertsInChain, CRLList: r.CRLList,
-		ContextKind: byte(r.ContextKind), Operation: r.Operation, ICCID: r.ICCID,
+		ContextKind: r.ContextKind, Operation: r.Operation, ICCID: r.ICCID,
 		TargetEID: r.TargetEID, TargetTAC: r.TargetTAC, MatchingIDSource: r.MatchingIDSource,
 		DeleteNotificationForDC: r.DeleteNotificationForDC, DeviceTestMode: r.DeviceTestMode,
 		IMEI: r.IMEI, MatchingID: r.MatchingID,
@@ -215,14 +208,14 @@ func signedAuthenticationResult(resp *sgp22.AuthenticateClientResponse, id []byt
 	return selected, nil
 }
 
-func (session rspSession) finishAuthentication(request *serverAuthentication, resp *sgp22.AuthenticateClientResponse, reason sgp22.CancelSessionReason) (*authenticatedSession, error) {
+func (session rspSession) finishAuthentication(ctx context.Context, request *serverAuthentication, resp *sgp22.AuthenticateClientResponse, reason sgp22.CancelSessionReason) (*authenticatedSession, error) {
 	result, err := signedAuthenticationResult(resp, session.id)
 	if err != nil {
-		return nil, session.cancel(reason, err)
+		return nil, session.cancel(ctx, reason, err)
 	}
 	pendingCI, err := session.validateOperation(request, resp, result)
 	if err != nil {
-		return nil, session.cancel(reason, err)
+		return nil, session.cancel(ctx, reason, err)
 	}
 	var operation authenticatedOperation
 	switch result.kind {
@@ -232,14 +225,14 @@ func (session rspSession) finishAuthentication(request *serverAuthentication, re
 			certificate: resp.Certificate, pendingRPMCI: pendingCI,
 		}
 	case signedDiscovery:
-		operation, err = session.verifyDiscovery(request, result.signedPayload)
+		operation, err = session.verifyDiscovery(ctx, request, result.signedPayload)
 		if err != nil {
 			return nil, err
 		}
 	case signedRPM:
 		operation = rpmAuthorization{signedPayload: result.signedPayload, pendingCI: pendingCI}
 	case signedDeviceChange:
-		if request.ContextKind == profileRecoveryAuthentication {
+		if request.ContextKind == sgp22v3.ContextProfileRecovery {
 			operation = profileRecoveryAuthorization{signedPayload: result.signedPayload}
 		} else {
 			operation = deviceChangeAuthorization{signedPayload: result.signedPayload, providerMessage: resp.ServiceProviderMessageForDC}
@@ -247,7 +240,7 @@ func (session rspSession) finishAuthentication(request *serverAuthentication, re
 	case signedDeviceChangeWait:
 		operation = deviceChangeWait{signedPayload: result.signedPayload}
 	default:
-		return nil, session.cancel(reason, errors.New("unsupported authenticateClient result"))
+		return nil, session.cancel(ctx, reason, errors.New("unsupported authenticateClient result"))
 	}
 	return &authenticatedSession{rspSession: session, operation: operation}, nil
 }
@@ -275,19 +268,19 @@ func (session rspSession) validateOperation(request *serverAuthentication, resp 
 	if (pendingRPM || result.kind == signedRPM) && session.cardCaps != nil && !session.cardCaps.Has(sgp22.RSPRemoteProfileManagement) {
 		return "", errors.New("card does not support RPM")
 	}
-	if resp.ServiceProviderMessageForDC != nil && (request.ContextKind != deviceChangeAuthentication || result.kind != signedDeviceChange) {
+	if resp.ServiceProviderMessageForDC != nil && (request.ContextKind != sgp22v3.ContextDeviceChange || result.kind != signedDeviceChange) {
 		return "", errors.New("unexpected device change message")
 	}
 	switch request.ContextKind {
-	case commonAuthentication:
+	case sgp22v3.ContextCommon:
 		if result.kind == signedDeviceChange || result.kind == signedDeviceChangeWait {
 			return "", errors.New("unexpected device change response")
 		}
-	case deviceChangeAuthentication:
+	case sgp22v3.ContextDeviceChange:
 		if result.kind != signedDeviceChange && result.kind != signedDeviceChangeWait {
 			return "", errors.New("expected device change response")
 		}
-	case profileRecoveryAuthentication:
+	case sgp22v3.ContextProfileRecovery:
 		if result.kind != signedDeviceChange {
 			return "", errors.New("expected profile recovery response")
 		}
@@ -310,8 +303,8 @@ func (session rspSession) validateOperation(request *serverAuthentication, resp 
 	return "", nil
 }
 
-func (session rspSession) verifyDiscovery(request *serverAuthentication, proof signedPayload) (discoveryEvents, error) {
-	if _, err := sgp22.InvokeAPDU(session.client.APDU, &sgp22v3.VerifySmdsResponseRequest{Signed2: proof.signed, Signature2: proof.signature}); err != nil {
+func (session rspSession) verifyDiscovery(ctx context.Context, request *serverAuthentication, proof signedPayload) (discoveryEvents, error) {
+	if _, err := sgp22.InvokeAPDU(ctx, session.client.APDU, &sgp22v3.VerifySmdsResponseRequest{Signed2: proof.signed, Signature2: proof.signature}); err != nil {
 		return nil, err
 	}
 	entries, err := sgp22v3.DecodeEventList(proof.signed)
@@ -322,11 +315,11 @@ func (session rspSession) verifyDiscovery(request *serverAuthentication, proof s
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		if !validFQDN(entry.Address) {
+	for index := range entries {
+		if !validFQDN(entries[index].Address) {
 			return nil, errors.New("invalid signed SM-DS address")
 		}
-		entry.SourceOID = source
+		entries[index].SourceOID = source
 	}
 	return entries, nil
 }

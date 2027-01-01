@@ -31,6 +31,9 @@ type downloadFixture struct {
 	addBoundProxy      bool
 	serverMismatch     bool
 	bppIDMismatch      bool
+	cancelBPP          context.CancelFunc
+	receiptID          byte
+	receiptAddress     string
 	cardPrepareFails   bool
 	eventType          byte
 	cascade            bool
@@ -93,7 +96,7 @@ func newDownloadFixture(t *testing.T) *downloadFixture {
 	info1 = append(info1, 0xb1, 22, 4, 20)
 	info1 = append(info1, make([]byte, 20)...)
 	info1 = append(info1, 0x88, 4, 0, 0x28, 0x11, 0x61, 0x93, 3, 3, 1, 0, 0x8b, 1, 1)
-	return &downloadFixture{t: t, metadata: meta, info1: info1, ack: 204, version: V3, serverVersion: V3}
+	return &downloadFixture{t: t, metadata: meta, info1: info1, ack: 204, version: V3, serverVersion: V3, receiptID: 1, receiptAddress: "dp.example"}
 }
 
 func (f *downloadFixture) packageForCard() *bertlv.TLV {
@@ -115,22 +118,25 @@ func (f *downloadFixture) packageForCard() *bertlv.TLV {
 		children(constructed(3), value(primitive(6), []byte{1})))
 }
 
-func (f *downloadFixture) TransmitRaw(segment []byte) ([]byte, error) {
+func (f *downloadFixture) TransmitRaw(ctx context.Context, segment []byte) ([]byte, error) {
 	f.segments++
 	if segment[0] != 0x86 {
 		return nil, nil
 	}
-	metadata := children(constructed(47), value(primitive(0), []byte{7}), value(primitive(1), []byte{7, 0x80}), value(bertlv.Universal.Primitive(12), []byte("dp.example")), value(sgp22.TagICCID, make([]byte, 10)))
+	metadata := children(constructed(47), value(primitive(0), []byte{7}), value(primitive(1), []byte{7, 0x80}), value(bertlv.Universal.Primitive(12), []byte(f.receiptAddress)), value(sgp22.TagICCID, make([]byte, 10)))
 	choice := children(constructed(0), value(bertlv.Application.Primitive(15), make([]byte, 5)), value(bertlv.Universal.Primitive(4), nil))
 	if f.installationFails {
 		choice = children(constructed(1), value(primitive(0), []byte{5}), value(primitive(1), []byte{10}))
 	}
-	data := children(constructed(39), value(primitive(0), []byte{1}), metadata, value(bertlv.Universal.Primitive(6), []byte{42, 3}), children(constructed(2), choice))
+	data := children(constructed(39), value(primitive(0), []byte{f.receiptID}), metadata, value(bertlv.Universal.Primitive(6), []byte{42, 3}), children(constructed(2), choice))
 	f.result = children(constructed(55), data, signature())
 	return f.result.Bytes()
 }
 
-func (f *downloadFixture) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+func (f *downloadFixture) Transmit(ctx context.Context, request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var reply *bertlv.TLV
 	signed := children(sequence, value(primitive(0), []byte{1}))
 	switch req := request.(type) {
@@ -231,6 +237,9 @@ func (f *downloadFixture) checkInitiateAuthentication(body io.Reader) error {
 
 func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer req.Body.Close()
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
 	status := http.StatusOK
 	var body bytes.Buffer
 	reply := map[string]any{"transactionId": "01", "header": map[string]any{"functionExecutionStatus": map[string]string{"status": "Executed-Success"}}}
@@ -334,6 +343,10 @@ func (f *downloadFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 		reply["profileMetadata"] = f.metadata
 	case "getBoundProfilePackage":
 		f.requestedBPP = true
+		if f.cancelBPP != nil {
+			f.cancelBPP()
+			return nil, req.Context().Err()
+		}
 		if f.bppIDMismatch {
 			reply["transactionId"] = "02"
 		}
@@ -374,12 +387,38 @@ func (f *downloadFixture) options() *DownloadOptions {
 	return &DownloadOptions{Device: DeviceInfo{TAC: "35693803"}, Confirm: func(context.Context, *sgp22.ProfileInfo, bool) error { return nil }, GetConfirmationCode: func(context.Context) (string, error) { return "1234", nil }}
 }
 
-func (f *downloadFixture) download() (*sgp22.LoadBoundProfilePackageResponse, error) {
+func (f *downloadFixture) download() (*ProfileResult, error) {
 	opts := f.options()
 	if f.confirmErr != nil {
 		opts.Confirm = func(context.Context, *sgp22.ProfileInfo, bool) error { return f.confirmErr }
 	}
 	return f.client().DownloadProfile(context.Background(), &ActivationCode{SMDP: &url.URL{Scheme: "https", Host: "dp.example"}, ConfirmationCodeRequired: true}, opts)
+}
+
+type cancelingInstallCard struct {
+	*downloadFixture
+	cancel context.CancelFunc
+}
+
+func (card *cancelingInstallCard) TransmitRaw(ctx context.Context, segment []byte) ([]byte, error) {
+	data, err := card.downloadFixture.TransmitRaw(ctx, segment)
+	card.cancel()
+	return data, err
+}
+
+func TestDownloadCanceledBetweenBPPSegments(t *testing.T) {
+	fixture := newDownloadFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := fixture.client()
+	client.APDU = &cancelingInstallCard{downloadFixture: fixture, cancel: cancel}
+	result, err := client.DownloadProfile(ctx, nil, fixture.options())
+	if result != nil || !errors.Is(err, ErrStateUncertain) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("partial installation returned %+v, %v", result, err)
+	}
+	if fixture.segments != 1 || len(fixture.cancellations) != 0 || fixture.notifications != 0 {
+		t.Fatalf("segments=%d cancellations=%v notifications=%d", fixture.segments, fixture.cancellations, fixture.notifications)
+	}
 }
 
 func TestInstallationResultDelivery(t *testing.T) {
@@ -391,8 +430,13 @@ func TestInstallationResultDelivery(t *testing.T) {
 				f.ack = ack
 				result, err := f.download()
 				var cardErr *sgp22.LoadBoundProfilePackageError
-				if result == nil || errors.As(err, &cardErr) != failed || errors.Is(err, ErrNotificationPending) != (ack != 204) || (err == nil) != (ack == 204 && !failed) {
+				if result == nil || result.Installation == nil || result.Installed == failed || errors.As(err, &cardErr) != failed || errors.Is(err, ErrNotificationPending) != (ack != 204) || (err == nil) != (ack == 204 && !failed) {
 					t.Fatalf("result=%v err=%v", result, err)
+				}
+				var failure *OperationError
+				if err != nil && (!errors.As(err, &failure) || errors.As(failure.Execution, &cardErr) != failed ||
+					(failure.Notification != nil) != (ack != 204) || failure.FollowupRPM != nil || failure.RecoveryCleanup != nil) {
+					t.Fatalf("unexpected failure stages: %+v", failure)
 				}
 				if f.prepareCode != "1234" || f.notifications != 1 || len(f.cancellations) != 0 {
 					t.Fatalf("code obtained=%v notifications=%d cancellations=%v", f.prepareCode != "", f.notifications, f.cancellations)
@@ -402,6 +446,46 @@ func TestInstallationResultDelivery(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDownloadRejectsMismatchedReceipt(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		id        byte
+		recipient string
+	}{
+		{"transaction", 2, "dp.example"},
+		{"recipient", 1, "other.example"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newDownloadFixture(t)
+			fixture.receiptID, fixture.receiptAddress = test.id, test.recipient
+			result, err := fixture.download()
+			var failure *OperationError
+			if result == nil || result.Installation == nil || result.Installed ||
+				!errors.As(err, &failure) || !errors.Is(failure.Execution, ErrStateUncertain) || failure.Notification != nil {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if fixture.notifications != 0 || len(fixture.removed) != 0 || len(fixture.cancellations) != 0 {
+				t.Fatalf("notifications=%d removed=%v cancellations=%v", fixture.notifications, fixture.removed, fixture.cancellations)
+			}
+		})
+	}
+}
+
+func TestDownloadCanceledDuringBPPRequest(t *testing.T) {
+	fixture := newDownloadFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fixture.cancelBPP = cancel
+	result, err := fixture.client().DownloadProfile(ctx, nil, fixture.options())
+	if result != nil || !errors.Is(err, context.Canceled) || errors.Is(err, ErrStateUncertain) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if !fixture.requestedBPP || fixture.segments != 0 || fixture.cancelReports != 1 ||
+		!slices.Equal(fixture.cancellations, []sgp22.CancelSessionReason{sgp22.CancelSessionReasonPostponed}) {
+		t.Fatalf("BPP=%t segments=%d cancellations=%v reports=%d", fixture.requestedBPP, fixture.segments, fixture.cancellations, fixture.cancelReports)
 	}
 }
 
@@ -446,12 +530,12 @@ func TestCascadedEventProcessing(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("root entries=%v err=%v", entries, err)
 	}
-	entries, result, err := client.ProcessEvent(ctx, *entries[0], opts)
-	if err != nil || result != nil || len(entries) != 1 || f.requestedBPP {
+	result, err := client.ProcessEvent(ctx, entries[0], opts)
+	if err != nil || result == nil || result.Installation != nil || len(result.Events) != 1 || f.requestedBPP {
 		t.Fatalf("cascade entries=%v result=%v err=%v", entries, result, err)
 	}
-	entries, result, err = client.ProcessEvent(ctx, *entries[0], opts)
-	if err != nil || result == nil || entries != nil || !slices.Equal(f.matchingIDs, []string{"", "ALT", "DOWNLOAD"}) {
+	result, err = client.ProcessEvent(ctx, result.Events[0], opts)
+	if err != nil || result == nil || !result.Installed || result.Events != nil || !slices.Equal(f.matchingIDs, []string{"", "ALT", "DOWNLOAD"}) {
 		t.Fatalf("matching IDs=%v err=%v", f.matchingIDs, err)
 	}
 }
@@ -537,9 +621,18 @@ func TestProcessEventOnProgressCancellation(t *testing.T) {
 	defer cancel()
 	opts := f.options()
 	opts.OnProgress = func(DownloadStage) { cancel() }
-	_, _, err := f.client().ProcessEvent(ctx, sgp22.EventEntry{Address: "dp.example", EventID: "event"}, opts)
+	_, err := f.client().ProcessEvent(ctx, sgp22.EventEntry{Address: "dp.example", EventID: "event"}, opts)
 	if !errors.Is(err, context.Canceled) || f.challenges != 0 {
 		t.Fatalf("err=%v challenges=%d", err, f.challenges)
+	}
+}
+
+func TestProcessEventRejectsUnknownTypeBeforeIO(t *testing.T) {
+	fixture := newDownloadFixture(t)
+	event := sgp22.EventEntry{EventID: "event", Address: "dp.example", EventType: 99}
+	result, err := fixture.client().ProcessEvent(t.Context(), event, fixture.options())
+	if result != nil || err == nil || fixture.challenges != 0 || fixture.initRequests != 0 {
+		t.Fatalf("result=%+v err=%v challenges=%d requests=%d", result, err, fixture.challenges, fixture.initRequests)
 	}
 }
 
@@ -549,7 +642,7 @@ func TestPrepareDownloadTransactionMismatch(t *testing.T) {
 	id := []byte{1}
 	request := &prepareDownloadRequest{TransactionID: id}
 	session := rspSession{client: f.client(), address: &url.URL{Scheme: "https", Host: "dp.example"}, id: id}
-	pkg, err := session.fetchBoundProfilePackage(request)
+	pkg, err := session.fetchBoundProfilePackage(t.Context(), request)
 	if pkg != nil || !errors.Is(err, errBPPTransactionMismatch) {
 		t.Fatalf("pkg=%v err=%v", pkg, err)
 	}

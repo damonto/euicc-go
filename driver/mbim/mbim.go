@@ -56,14 +56,14 @@ func New(options ...Option) (*MBIM, error) {
 }
 
 // Connect establishes the MBIM session and opens the device.
-func (m *MBIM) Connect() error {
+func (m *MBIM) Connect(parent context.Context) error {
 	if m.closed {
 		return errors.New("mbim reader is closed")
 	}
 	if m.reader != nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	ctx, cancel := context.WithTimeout(parent, m.timeout)
 	defer cancel()
 	options := []wwanmbim.Option{wwanmbim.WithSlot(int(m.slot))}
 	switch m.access {
@@ -83,14 +83,14 @@ func (m *MBIM) Connect() error {
 }
 
 // OpenLogicalChannel opens a logical channel for the specified Application ID.
-func (m *MBIM) OpenLogicalChannel(aid []byte) (byte, error) {
+func (m *MBIM) OpenLogicalChannel(parent context.Context, aid []byte) (byte, error) {
 	if err := m.ensureOpen(); err != nil {
 		return 0, err
 	}
 	if m.channel != 0 {
 		return 0, fmt.Errorf("MBIM logical channel %d is already open", m.channel)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	ctx, cancel := context.WithTimeout(parent, m.timeout)
 	defer cancel()
 	channel, err := m.reader.OpenChannel(ctx, aid)
 	if err != nil {
@@ -111,11 +111,11 @@ func (m *MBIM) OpenLogicalChannel(aid []byte) (byte, error) {
 }
 
 // Transmit implements driver.SmartCardChannel.
-func (m *MBIM) Transmit(command []byte) ([]byte, error) {
+func (m *MBIM) Transmit(parent context.Context, command []byte) ([]byte, error) {
 	if err := m.ensureOpen(); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	ctx, cancel := context.WithTimeout(parent, m.timeout)
 	defer cancel()
 	response, status, err := m.reader.TransmitAPDU(ctx, m.channel, command)
 	if err != nil {

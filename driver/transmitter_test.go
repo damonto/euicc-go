@@ -2,6 +2,7 @@ package driver
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 type fakeSmartCardChannel struct {
 	logicalChannel byte
+	onTransmit     func(context.Context)
 	responses      [][]byte
 	requests       [][]byte
 	connectErr     error
@@ -23,7 +25,7 @@ type fakeSmartCardChannel struct {
 	closedChannel  byte
 }
 
-func (f *fakeSmartCardChannel) Connect() error {
+func (f *fakeSmartCardChannel) Connect(context.Context) error {
 	f.connected = true
 	return f.connectErr
 }
@@ -33,13 +35,16 @@ func (f *fakeSmartCardChannel) Disconnect() error {
 	return f.disconnectErr
 }
 
-func (f *fakeSmartCardChannel) OpenLogicalChannel(AID []byte) (byte, error) {
+func (f *fakeSmartCardChannel) OpenLogicalChannel(ctx context.Context, AID []byte) (byte, error) {
 	f.openedAID = append([]byte(nil), AID...)
 	return f.logicalChannel, f.openErr
 }
 
-func (f *fakeSmartCardChannel) Transmit(command []byte) ([]byte, error) {
+func (f *fakeSmartCardChannel) Transmit(ctx context.Context, command []byte) ([]byte, error) {
 	f.requests = append(f.requests, append([]byte(nil), command...))
+	if f.onTransmit != nil {
+		f.onTransmit(ctx)
+	}
 	if len(f.responses) == 0 {
 		return nil, errors.New("unexpected transmit")
 	}
@@ -61,7 +66,7 @@ func TestNewTransmitterConnectsAndClosesChannel(t *testing.T) {
 	channel := &fakeSmartCardChannel{logicalChannel: 4}
 	aid := []byte{0xA0, 0x00}
 
-	tx, err := NewTransmitter(discardLogger(), channel, aid, 254)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, aid, 254)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
@@ -84,13 +89,13 @@ func TestNewTransmitterConnectsAndClosesChannel(t *testing.T) {
 }
 
 func TestNewTransmitterValidatesBeforeConnecting(t *testing.T) {
-	if _, err := NewTransmitter(discardLogger(), nil, nil, 254); err == nil {
+	if _, err := NewTransmitter(t.Context(), discardLogger(), nil, nil, 254); err == nil {
 		t.Fatal("NewTransmitter() error = nil for nil channel")
 	}
 
 	for _, MSS := range []int{-1, 0, 256} {
 		channel := &fakeSmartCardChannel{logicalChannel: 1}
-		if _, err := NewTransmitter(discardLogger(), channel, nil, MSS); err == nil {
+		if _, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, MSS); err == nil {
 			t.Fatalf("NewTransmitter() error = nil for MSS %d", MSS)
 		}
 		if channel.connected {
@@ -102,7 +107,7 @@ func TestNewTransmitterValidatesBeforeConnecting(t *testing.T) {
 func TestNewTransmitterCleansUpFailedInitialization(t *testing.T) {
 	connectErr := errors.New("opening reader: service unavailable")
 	channel := &fakeSmartCardChannel{connectErr: connectErr}
-	if _, err := NewTransmitter(discardLogger(), channel, nil, 254); !errors.Is(err, connectErr) || err.Error() != connectErr.Error() {
+	if _, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 254); !errors.Is(err, connectErr) || err.Error() != connectErr.Error() {
 		t.Fatalf("NewTransmitter() error = %v, want connect error", err)
 	}
 	if !channel.disconnected {
@@ -112,7 +117,7 @@ func TestNewTransmitterCleansUpFailedInitialization(t *testing.T) {
 	openErr := errors.New("select AID: 6A82")
 	disconnectErr := errors.New("close reader: device disconnected")
 	channel = &fakeSmartCardChannel{logicalChannel: 3, openErr: openErr, disconnectErr: disconnectErr}
-	_, err := NewTransmitter(discardLogger(), channel, nil, 254)
+	_, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 254)
 	if !errors.Is(err, openErr) || !errors.Is(err, disconnectErr) {
 		t.Fatalf("NewTransmitter() error = %v, want open and disconnect errors", err)
 	}
@@ -126,7 +131,7 @@ func TestNewTransmitterCleansUpFailedInitialization(t *testing.T) {
 
 func TestNewTransmitterRejectsInvalidLogicalChannelAndDisconnects(t *testing.T) {
 	channel := &fakeSmartCardChannel{logicalChannel: 20}
-	_, err := NewTransmitter(discardLogger(), channel, nil, 254)
+	_, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 254)
 	if err == nil || !strings.Contains(err.Error(), "outside 1..19") {
 		t.Fatalf("NewTransmitter() error = %v, want invalid logical channel", err)
 	}
@@ -143,7 +148,7 @@ func TestTransmitterCloseAlwaysDisconnects(t *testing.T) {
 		closeErr:       closeErr,
 		disconnectErr:  disconnectErr,
 	}
-	tx, err := NewTransmitter(discardLogger(), channel, nil, 254)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 254)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
@@ -164,12 +169,12 @@ func TestTransmitterSplitsStoreDataAPDUByMSS(t *testing.T) {
 			{0x90, 0x00},
 		},
 	}
-	tx, err := NewTransmitter(discardLogger(), channel, []byte{0xA0}, 3)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, []byte{0xA0}, 3)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
 
-	got, err := tx.TransmitRaw([]byte{0x01, 0x02, 0x03, 0x04, 0x05})
+	got, err := tx.TransmitRaw(t.Context(), []byte{0x01, 0x02, 0x03, 0x04, 0x05})
 	if err != nil {
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
@@ -196,12 +201,12 @@ func TestTransmitterMarksFinalBlockWhenCommandIsExactMultipleOfMSS(t *testing.T)
 		logicalChannel: 1,
 		responses:      [][]byte{{0x90, 0x00}, {0x90, 0x00}},
 	}
-	tx, err := NewTransmitter(discardLogger(), channel, nil, 3)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 3)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
 
-	if _, err := tx.TransmitRaw([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}); err != nil {
+	if _, err := tx.TransmitRaw(t.Context(), []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}); err != nil {
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
 	want := [][]byte{
@@ -220,12 +225,12 @@ func TestTransmitterMarksFinalBlockWhenCommandIsExactMultipleOfMSS(t *testing.T)
 
 func TestTransmitterRejectsMoreThan256StoreDataBlocks(t *testing.T) {
 	channel := &fakeSmartCardChannel{logicalChannel: 1}
-	tx, err := NewTransmitter(discardLogger(), channel, nil, 1)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 1)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
 
-	_, err = tx.TransmitRaw(make([]byte, maxStoreDataBlocks+1))
+	_, err = tx.TransmitRaw(t.Context(), make([]byte, maxStoreDataBlocks+1))
 	if err == nil || !strings.Contains(err.Error(), "maximum is 256") {
 		t.Fatalf("TransmitRaw() error = %v, want block count error", err)
 	}
@@ -243,11 +248,11 @@ func TestTransmitterLogsFullAPDUsAtDebugLevel(t *testing.T) {
 			{0xBE, 0xEF, 0x90, 0x00},
 		},
 	}
-	tx, err := NewTransmitter(debugLogger(&logs), channel, nil, 254)
+	tx, err := NewTransmitter(t.Context(), debugLogger(&logs), channel, nil, 254)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
-	if _, err := tx.TransmitRaw([]byte{0xDE, 0xAD}); err != nil {
+	if _, err := tx.TransmitRaw(t.Context(), []byte{0xDE, 0xAD}); err != nil {
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
 	output := logs.String()
@@ -271,12 +276,12 @@ func TestTransmitterReadsCommandResponseWhenStatusHasMore(t *testing.T) {
 			{0xDE, 0xAD, 0x91, 0x10},
 		},
 	}
-	tx, err := NewTransmitter(discardLogger(), channel, []byte{0xA0}, 254)
+	tx, err := NewTransmitter(t.Context(), discardLogger(), channel, []byte{0xA0}, 254)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
 
-	got, err := tx.TransmitRaw([]byte{0x01, 0x02})
+	got, err := tx.TransmitRaw(t.Context(), []byte{0x01, 0x02})
 	if err != nil {
 		t.Fatalf("TransmitRaw() error = %v", err)
 	}
@@ -298,18 +303,63 @@ func TestTransmitterReadsCommandResponseWhenStatusHasMore(t *testing.T) {
 	}
 }
 
+func TestTransmitCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		command      []byte
+		response     []byte
+		beforeSend   bool
+		incomplete   bool
+		wantCanceled bool
+	}{
+		{"before first block", []byte{1}, nil, true, false, true},
+		{"between STORE DATA blocks", []byte{1, 2}, []byte{0x90, 0}, false, false, true},
+		{"before GET RESPONSE", []byte{1}, []byte{0x61, 1}, false, true, true},
+		{"after final response", []byte{1}, []byte{0x42, 0x90, 0}, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			channel := &fakeSmartCardChannel{logicalChannel: 1, responses: [][]byte{tc.response}}
+			channel.onTransmit = func(received context.Context) {
+				if received != ctx {
+					t.Fatal("APDU did not receive the caller's context")
+				}
+				cancel()
+			}
+			tx, err := NewTransmitter(t.Context(), discardLogger(), channel, nil, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.beforeSend {
+				cancel()
+			}
+			data, err := tx.TransmitRaw(ctx, tc.command)
+			if errors.Is(err, context.Canceled) != tc.wantCanceled || errors.Is(err, ErrCommandNotSent) != tc.beforeSend || errors.Is(err, ErrResponseIncomplete) != tc.incomplete {
+				t.Fatalf("unexpected transmit error: %v", err)
+			}
+			if tc.beforeSend && len(channel.requests) != 0 || !tc.beforeSend && len(channel.requests) != 1 {
+				t.Fatalf("APDUs sent: %x", channel.requests)
+			}
+			if !tc.wantCanceled && (err != nil || !bytes.Equal(data, []byte{0x42})) {
+				t.Fatalf("final response = %x, %v", data, err)
+			}
+		})
+	}
+}
+
 func TestTransmitterReturnsErrorForUnexpectedStatus(t *testing.T) {
 	var logs bytes.Buffer
 	channel := &fakeSmartCardChannel{
 		logicalChannel: 1,
 		responses:      [][]byte{{0x6A, 0x82}},
 	}
-	tx, err := NewTransmitter(debugLogger(&logs), channel, []byte{0xA0}, 254)
+	tx, err := NewTransmitter(t.Context(), debugLogger(&logs), channel, []byte{0xA0}, 254)
 	if err != nil {
 		t.Fatalf("NewTransmitter() error = %v", err)
 	}
 
-	_, err = tx.TransmitRaw([]byte{0x01})
+	_, err = tx.TransmitRaw(t.Context(), []byte{0x01})
 	if err == nil {
 		t.Fatal("TransmitRaw() error = nil, want unexpected status error")
 	}
@@ -333,11 +383,11 @@ func TestTransmitterLogsInvalidResponseAndTransportErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			channel := &fakeSmartCardChannel{logicalChannel: 1, responses: tc.responses}
-			tx, err := NewTransmitter(debugLogger(&logs), channel, nil, 254)
+			tx, err := NewTransmitter(t.Context(), debugLogger(&logs), channel, nil, 254)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := tx.TransmitRaw([]byte{0xDE, 0xAD}); err == nil {
+			if _, err := tx.TransmitRaw(t.Context(), []byte{0xDE, 0xAD}); err == nil {
 				t.Fatal("TransmitRaw() succeeded with an invalid response")
 			}
 			for _, want := range []string{"command=81E2910002DEAD00", "error=", tc.want} {

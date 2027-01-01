@@ -42,7 +42,7 @@ func (b *backendStub) PreviewProfiles(_ context.Context, t app.Target) ([]app.Ac
 	return b.previews[t], nil
 }
 
-func (b *backendStub) Open(target app.Target) (app.Session, error) {
+func (b *backendStub) Open(ctx context.Context, target app.Target) (app.Session, error) {
 	b.target = target
 	return b.card, nil
 }
@@ -55,15 +55,15 @@ type cardStub struct {
 	closes       int
 }
 
-func (c *cardStub) Profiles() ([]app.Profile, error) { return c.profiles, nil }
+func (c *cardStub) Profiles(context.Context) ([]app.Profile, error) { return c.profiles, nil }
 func (c *cardStub) Switch(context.Context, string, bool) (*byte, error) {
 	return c.port, nil
 }
-func (*cardStub) Notifications() ([]app.Notification, error) { return nil, nil }
+func (*cardStub) Notifications(context.Context) ([]app.Notification, error) { return nil, nil }
 func (*cardStub) DiscoverEvents(context.Context, string, lpa.DeviceInfo) ([]sgp22.EventEntry, error) {
 	return nil, nil
 }
-func (c *cardStub) Rename(id, nickname string) error {
+func (c *cardStub) Rename(ctx context.Context, id, nickname string) error {
 	c.id, c.nickname = id, nickname
 	return nil
 }
@@ -98,10 +98,23 @@ func TestProfileQueries(t *testing.T) {
 		t.Fatalf("default RSP version = %v", b.target.Version)
 	}
 	out.Reset()
-	b.card.profiles = []app.Profile{{ICCID: "0123456789012345678", Name: "test"}}
+	b.card.profiles = []app.Profile{
+		{ICCID: "0123456789012345678", State: sgp22.ProfileEnabled},
+		{State: sgp22.ProfileDisabled},
+		{State: sgp22.ProfileStateUnknown},
+	}
 	query = append([]string{"--rsp-version", "v3"}, query...)
-	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 || !strings.Contains(out.String(), "\"iccid\":\"0123456789012345678\"") {
+	if code := Run(t.Context(), query, strings.NewReader(""), &out, &diag, b); code != 0 {
 		t.Fatalf("exit %d: %q, %q", code, out.String(), diag.String())
+	}
+	var profiles []struct{ ICCID, State string }
+	if err := json.Unmarshal(out.Bytes(), &profiles); err != nil || len(profiles) != 3 || profiles[0].ICCID != b.card.profiles[0].ICCID {
+		t.Fatalf("profiles JSON %q, error %v", out.String(), err)
+	}
+	for index, want := range []string{"enabled", "disabled", "unknown"} {
+		if profiles[index].State != want {
+			t.Errorf("profile %d state = %q, want %q", index, profiles[index].State, want)
+		}
 	}
 	if b.target.Version != lpa.V3 {
 		t.Fatalf("explicit RSP version = %v", b.target.Version)
@@ -192,9 +205,9 @@ type cancelOnOpenBackend struct {
 	cancel context.CancelFunc
 }
 
-func (b *cancelOnOpenBackend) Open(target app.Target) (app.Session, error) {
+func (b *cancelOnOpenBackend) Open(ctx context.Context, target app.Target) (app.Session, error) {
 	b.cancel()
-	return b.backendStub.Open(target)
+	return b.backendStub.Open(ctx, target)
 }
 
 func TestCanceledOpenClosesCardWithoutMutation(t *testing.T) {
@@ -214,7 +227,7 @@ type profileDetailCard struct {
 	profile app.Profile
 }
 
-func (c *profileDetailCard) Profile(string) (app.Profile, error) {
+func (c *profileDetailCard) Profile(context.Context, string) (app.Profile, error) {
 	return c.profile, nil
 }
 
@@ -235,7 +248,7 @@ func TestProfileDetailOutput(t *testing.T) {
 
 type partialCardInfo struct{ cardStub }
 
-func (c *partialCardInfo) CardInfo() (app.CardInfo, error) {
+func (c *partialCardInfo) CardInfo(context.Context) (app.CardInfo, error) {
 	return app.CardInfo{EID: "1234", ReadErrors: []string{"EUICCInfo2: unavailable"}}, errors.New("EUICCInfo2: unavailable")
 }
 

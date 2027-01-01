@@ -33,15 +33,15 @@ func NewQRTR(options ...Option) (*QRTR, error) {
 }
 
 // Connect opens the QRTR transport and activates the configured slot.
-func (r *QRTR) Connect() error {
+func (r *QRTR) Connect(parent context.Context) error {
 	if r.closed {
 		return errors.New("smart card channel is closed")
 	}
 	if r.reader != nil {
-		return r.channel.Connect()
+		return r.channel.Connect(parent)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	ctx, cancel := context.WithTimeout(parent, r.timeout)
 	defer cancel()
 	transport, err := wwanqrtr.Open(ctx)
 	if err != nil {
@@ -56,7 +56,7 @@ func (r *QRTR) Connect() error {
 		return errors.Join(err, closeErr)
 	}
 	r.reader = reader
-	if err := r.channel.Connect(); err != nil {
+	if err := r.channel.Connect(parent); err != nil {
 		return errors.Join(err, r.releaseReader())
 	}
 	return nil

@@ -13,7 +13,7 @@ func TestChooseDeviceShowsActiveProfiles(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	reader := app.Device{Driver: "ccid", Device: "Reader A"}
 	modem := app.Device{Driver: "qmi", Device: "/dev/cdc-wdm3", Name: "Modem B"}
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	m.busy, m.devices = "", []app.Device{reader, modem}
 	m.devicePreviews = map[app.Target]devicePreview{
 		{Device: reader}:         {profiles: []app.ActiveProfile{{Name: "Travel", Nickname: "My line", Provider: "Carrier", ICCID: "89012345678901234567"}}},
@@ -48,7 +48,7 @@ func TestChooseDeviceShowsActiveProfiles(t *testing.T) {
 func TestRescanDiscardsOldDevicePreview(t *testing.T) {
 	reader := app.Device{Driver: "ccid", Device: "Reader A"}
 	modem := app.Device{Driver: "qmi", Device: "/dev/test"}
-	m := newModel(&testBackend{devices: []app.Device{reader, modem}})
+	m := newModel(t.Context(), &testBackend{devices: []app.Device{reader, modem}})
 	defer m.cancel()
 	m.version = lpa.V3
 	_, old := m.Update(m.Init()())

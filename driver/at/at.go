@@ -1,6 +1,7 @@
 package at
 
 import (
+	"context"
 	"errors"
 	"slices"
 
@@ -31,19 +32,22 @@ func New(device string, options ...iso7816.Option) (*AT, error) {
 }
 
 // Connect opens the serial port and initializes the eUICC transport.
-func (a *AT) Connect() error {
+func (a *AT) Connect(parent context.Context) error {
 	if a.closed {
 		return errors.New("AT channel is closed")
 	}
 	if a.channel != nil {
 		return nil
 	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	reader, err := wwanat.Open(a.device, defaultBaudRate)
 	if err != nil {
 		return err
 	}
 	channel := iso7816.NewChannel(reader, a.options...)
-	if err := channel.Connect(); err != nil {
+	if err := channel.Connect(parent); err != nil {
 		return errors.Join(err, channel.Disconnect())
 	}
 	a.channel = channel
@@ -63,21 +67,21 @@ func (a *AT) Disconnect() error {
 }
 
 // Transmit exchanges one raw APDU with the modem.
-func (a *AT) Transmit(command []byte) ([]byte, error) {
+func (a *AT) Transmit(parent context.Context, command []byte) ([]byte, error) {
 	channel, err := a.smartCardChannel()
 	if err != nil {
 		return nil, err
 	}
-	return channel.Transmit(command)
+	return channel.Transmit(parent, command)
 }
 
 // OpenLogicalChannel opens a logical channel and selects aid.
-func (a *AT) OpenLogicalChannel(aid []byte) (byte, error) {
+func (a *AT) OpenLogicalChannel(parent context.Context, aid []byte) (byte, error) {
 	channel, err := a.smartCardChannel()
 	if err != nil {
 		return 0, err
 	}
-	return channel.OpenLogicalChannel(aid)
+	return channel.OpenLogicalChannel(parent, aid)
 }
 
 // CloseLogicalChannel closes a logical channel.

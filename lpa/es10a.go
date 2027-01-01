@@ -1,6 +1,7 @@
 package lpa
 
 import (
+	"context"
 	"errors"
 
 	"github.com/damonto/euicc-go/sgp22"
@@ -8,8 +9,8 @@ import (
 )
 
 // EUICCConfiguredAddresses reads the card's configured addresses and CI restrictions.
-func (c *Client) EUICCConfiguredAddresses() (*sgp22.ConfiguredAddresses, error) {
-	response, err := sgp22.InvokeAPDU(c.APDU, new(sgp22v3.EuiccConfiguredAddressesRequest))
+func (c *Client) EUICCConfiguredAddresses(ctx context.Context) (*sgp22.ConfiguredAddresses, error) {
+	response, err := sgp22.InvokeAPDU(ctx, c.APDU, new(sgp22v3.EuiccConfiguredAddressesRequest))
 	if err != nil {
 		return nil, err
 	}
@@ -17,11 +18,11 @@ func (c *Client) EUICCConfiguredAddresses() (*sgp22.ConfiguredAddresses, error) 
 }
 
 // SetDefaultDPAddress sets or clears the default SM-DP+ and its allowed CI.
-func (c *Client) SetDefaultDPAddress(address string, allowedCI []byte) error {
+func (c *Client) SetDefaultDPAddress(ctx context.Context, address string, allowedCI []byte) error {
 	if address != "" && !validFQDN(address) {
 		return errors.New("invalid default SM-DP+ address")
 	}
-	_, err := sgp22.InvokeAPDU(c.APDU, &sgp22v3.SetDefaultDPAddressRequest{
+	_, err := invokeCardWrite(ctx, c.APDU, &sgp22v3.SetDefaultDPAddressRequest{
 		DefaultDPAddress: address,
 		AllowedCIPKID:    allowedCI,
 	})

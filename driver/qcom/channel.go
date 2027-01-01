@@ -40,7 +40,7 @@ func validateSlot(slot uint8) error {
 	return nil
 }
 
-func (c *channel) Connect() error {
+func (c *channel) Connect(parent context.Context) error {
 	if c.closed {
 		return errors.New("smart card channel is closed")
 	}
@@ -50,7 +50,7 @@ func (c *channel) Connect() error {
 	if c.reader == nil {
 		return errors.New("QCOM reader is not connected")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	if err := c.reader.ActivateSlot(ctx); err != nil {
 		return err
@@ -72,14 +72,14 @@ func (c *channel) Disconnect() error {
 	return errors.Join(channelErr, c.releaseReader())
 }
 
-func (c *channel) OpenLogicalChannel(aid []byte) (byte, error) {
+func (c *channel) OpenLogicalChannel(parent context.Context, aid []byte) (byte, error) {
 	if err := c.ensureConnected(); err != nil {
 		return 0, err
 	}
 	if c.channel != 0 {
 		return 0, fmt.Errorf("QCOM logical channel %d is already open", c.channel)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	channel, err := c.reader.OpenLogicalChannel(ctx, aid)
 	if err != nil {
@@ -99,11 +99,11 @@ func (c *channel) OpenLogicalChannel(aid []byte) (byte, error) {
 	return channel, nil
 }
 
-func (c *channel) Transmit(command []byte) ([]byte, error) {
+func (c *channel) Transmit(parent context.Context, command []byte) ([]byte, error) {
 	if err := c.ensureConnected(); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	response, err := c.reader.SendAPDU(ctx, c.channel, command)
 	if err != nil {

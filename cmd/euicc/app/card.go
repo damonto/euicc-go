@@ -4,50 +4,48 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/damonto/euicc-go/bertlv"
 	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
-	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
 // Session owns a single logical channel. Its caller serializes all methods,
 // including Close, so a state change cannot interleave with a refresh.
 type Session interface {
-	EID() (string, error)
-	FreeStorageBytes() (uint64, error)
-	CardInfo() (CardInfo, error)
-	SetDefaultDPAddress(string, []byte) error
-	MemoryReset(sgp22.EuiccMemoryResetRequest) error
-	Profiles() ([]Profile, error)
-	Profile(iccid string) (Profile, error)
+	EID(context.Context) (string, error)
+	FreeStorageBytes(context.Context) (uint64, error)
+	CardInfo(context.Context) (CardInfo, error)
+	SetDefaultDPAddress(context.Context, string, []byte) error
+	MemoryReset(context.Context, sgp22.EuiccMemoryResetRequest) error
+	Profiles(context.Context) ([]Profile, error)
+	Profile(ctx context.Context, iccid string) (Profile, error)
 	Switch(ctx context.Context, iccid string, enable bool) (*byte, error)
-	Rename(iccid, nickname string) error
-	Delete(iccid string) error
-	Notifications() ([]Notification, error)
+	Rename(ctx context.Context, iccid, nickname string) error
+	Delete(ctx context.Context, iccid string) error
+	Notifications(context.Context) ([]Notification, error)
 	Transfer(context.Context, string, lpa.TransferOptions) (string, error)
-	PollProfile(context.Context, string, lpa.RPMOptions) ([]lpa.RPMResult, error)
-	RunRPM(context.Context, string, lpa.RPMOptions) ([]lpa.RPMResult, error)
-	Recover(context.Context, string, *lpa.DownloadOptions, lpa.RPMOptions) (InstallResult, error)
+	PollProfile(context.Context, string, lpa.DeviceInfo, lpa.RPMOptions) ([]lpa.RPMResult, error)
+	RunRPM(context.Context, *lpa.ActivationCode, lpa.DeviceInfo, lpa.RPMOptions) ([]lpa.RPMResult, error)
+	Recover(context.Context, string, *lpa.DownloadOptions) (*lpa.ProfileResult, error)
 	SendNotifications(context.Context) error
-	Download(context.Context, string, *lpa.DownloadOptions, lpa.RPMOptions) (InstallResult, error)
+	Download(context.Context, *lpa.ActivationCode, *lpa.DownloadOptions) (*lpa.ProfileResult, error)
 	DiscoverEvents(context.Context, string, lpa.DeviceInfo) ([]sgp22.EventEntry, error)
-	ProcessEvent(context.Context, sgp22.EventEntry, *lpa.DownloadOptions, lpa.RPMOptions) ([]sgp22.EventEntry, InstallResult, error)
+	ProcessEvent(context.Context, sgp22.EventEntry, *lpa.DownloadOptions) (*lpa.ProfileResult, error)
 	Close() error
 }
 
 type Profile struct {
-	Port              *byte            `json:"esim_port,omitempty"`
-	RPMPollingAddress string           `json:"rpm_polling_address,omitempty"`
-	TransferSupported bool             `json:"transfer_supported,omitempty"`
-	ICCID             string           `json:"iccid"`
-	Name              string           `json:"name"`
-	Nickname          string           `json:"nickname"`
-	Provider          string           `json:"provider"`
-	State             string           `json:"state"`
-	Class             string           `json:"class"`
-	ISDPAID           string           `json:"isdp_aid"`
-	Metadata          *ProfileMetadata `json:"metadata,omitempty"`
+	Port              *byte              `json:"esim_port,omitempty"`
+	RPMPollingAddress string             `json:"rpm_polling_address,omitempty"`
+	TransferSupported bool               `json:"transfer_supported,omitempty"`
+	ICCID             string             `json:"iccid"`
+	Name              string             `json:"name"`
+	Nickname          string             `json:"nickname"`
+	Provider          string             `json:"provider"`
+	State             sgp22.ProfileState `json:"state"`
+	Class             string             `json:"class"`
+	ISDPAID           string             `json:"isdp_aid"`
+	Metadata          *ProfileMetadata   `json:"metadata,omitempty"`
 }
 
 type cardSession struct {
@@ -57,16 +55,16 @@ type cardSession struct {
 
 func (s *cardSession) Close() error { return s.client.Close() }
 
-func (s *cardSession) SetDefaultDPAddress(host string, ci []byte) error {
-	return s.client.SetDefaultDPAddress(host, ci)
+func (s *cardSession) SetDefaultDPAddress(ctx context.Context, host string, ci []byte) error {
+	return s.client.SetDefaultDPAddress(ctx, host, ci)
 }
 
-func (s *cardSession) MemoryReset(opts sgp22.EuiccMemoryResetRequest) error {
-	return s.client.MemoryReset(opts)
+func (s *cardSession) MemoryReset(ctx context.Context, opts sgp22.EuiccMemoryResetRequest) error {
+	return s.client.MemoryReset(ctx, opts)
 }
 
-func (s *cardSession) EID() (string, error) {
-	eid, err := s.client.EID()
+func (s *cardSession) EID(ctx context.Context) (string, error) {
+	eid, err := s.client.EID(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -75,35 +73,36 @@ func (s *cardSession) EID() (string, error) {
 
 func profileInfo(p *sgp22.ProfileInfo) Profile {
 	return Profile{
-		Port: p.V3.EnabledOnESIMPort, TransferSupported: p.V3.DeviceChangeConfiguration != nil, ICCID: p.ICCID.String(), Name: p.ProfileName, Nickname: p.ProfileNickname,
-		Provider: p.ServiceProviderName, State: p.ProfileState.String(),
-		Class: p.ProfileClass.String(), ISDPAID: p.ISDPAID.String(),
+		ICCID:             p.ICCID.String(),
+		Name:              p.ProfileName,
+		Nickname:          p.ProfileNickname,
+		Provider:          p.ServiceProviderName,
+		State:             p.ProfileState,
+		Class:             p.ProfileClass.String(),
+		ISDPAID:           p.ISDPAID.String(),
+		Port:              p.V3.EnabledOnESIMPort,
+		TransferSupported: p.V3.DeviceChangeConfiguration != nil,
 	}
 }
 
-func (s *cardSession) Profiles() ([]Profile, error) {
-	// Reader previews also use this query. Leave icon bytes and extended metadata
-	// on the card until the user asks for an individual profile.
-	result, err := sgp22.InvokeAPDU(s.client.APDU, &sgp22v3.ProfileInfoListRequest{Tags: []bertlv.Tag{
-		sgp22.TagICCID, sgp22.TagISDPAID, sgp22.TagProfileState, sgp22.TagNickname,
-		sgp22.TagProfileName, sgp22.TagServiceProviderName, sgp22.TagProfileClass, sgp22v3.TagEnabledOnESIMPort,
-	}})
+func (s *cardSession) Profiles(ctx context.Context) ([]Profile, error) {
+	result, err := s.client.ListProfile(ctx, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	profiles := make([]Profile, 0, len(result.ProfileList))
-	for _, p := range result.ProfileList {
-		profiles = append(profiles, profileInfo(&p.ProfileInfo))
+	profiles := make([]Profile, 0, len(result))
+	for _, p := range result {
+		profiles = append(profiles, profileInfo(p))
 	}
 	return profiles, nil
 }
 
-func (s *cardSession) Profile(iccid string) (Profile, error) {
+func (s *cardSession) Profile(ctx context.Context, iccid string) (Profile, error) {
 	id, err := sgp22.NewICCID(iccid)
 	if err != nil {
 		return Profile{}, err
 	}
-	p, err := s.client.ProfileDetails(id)
+	p, err := s.client.ProfileDetails(ctx, id)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -127,17 +126,17 @@ func (s *cardSession) Switch(ctx context.Context, iccid string, enable bool) (*b
 	return s.client.SwitchProfile(ctx, enable, id, opts)
 }
 
-func (s *cardSession) Rename(iccid, nickname string) error {
+func (s *cardSession) Rename(ctx context.Context, iccid, nickname string) error {
 	id, err := sgp22.NewICCID(iccid)
 	if err != nil {
 		return err
 	}
-	return s.client.SetNickname(id, nickname)
+	return s.client.SetNickname(ctx, id, nickname)
 }
 
 // FreeStorageBytes reads the nonvolatile memory available for stored profiles.
-func (s *cardSession) FreeStorageBytes() (uint64, error) {
-	info, err := s.client.EUICCInfo2()
+func (s *cardSession) FreeStorageBytes(ctx context.Context) (uint64, error) {
+	info, err := s.client.EUICCInfo2(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -27,65 +27,24 @@ const (
 // the response length signalled by 91xx for terminal handling. Callers must serialize all operations, including
 // Disconnect. Channel implementations supply the operation context for I/O errors.
 type SmartCardChannel interface {
-	Connect() error
+	Connect(ctx context.Context) error
 	Disconnect() error
-	OpenLogicalChannel(aid []byte) (byte, error)
-	Transmit(command []byte) ([]byte, error)
+	OpenLogicalChannel(ctx context.Context, aid []byte) (byte, error)
+	Transmit(ctx context.Context, command []byte) ([]byte, error)
 	CloseLogicalChannel(channel byte) error
 }
+
+// ErrCommandNotSent means no APDU of this command was dispatched.
+var ErrCommandNotSent = errors.New("card command not sent")
+
+// ErrResponseIncomplete means the card requested GET RESPONSE and its reply could not be read.
+var ErrResponseIncomplete = errors.New("card response incomplete")
 
 // Transmitter exchanges BER-TLV commands with an eUICC. It is not safe for
 // concurrent use; callers must serialize Transmit, TransmitRaw, and Close.
 type Transmitter interface {
 	sgp22.Transmitter
 	Close() error
-}
-
-type transmitter struct {
-	card *cardTransmitter
-}
-
-// NewTransmitter connects to channel and opens a logical channel for AID.
-// The transmitter takes ownership of channel and disconnects it on failure or
-// when Close is called. Logger must not be nil.
-func NewTransmitter(logger *slog.Logger, channel SmartCardChannel, aid []byte, mss int) (Transmitter, error) {
-	t, err := newCardTransmitter(logger, channel, aid, mss)
-	if err != nil {
-		return nil, err
-	}
-	return &transmitter{card: t}, nil
-}
-
-func (t *transmitter) Transmit(request bertlv.Marshaler, response bertlv.Unmarshaler) error {
-	req, err := request.MarshalBERTLV()
-	if err != nil {
-		return err
-	}
-	bs, err := req.Bytes()
-	if err != nil {
-		return err
-	}
-	bs, err = t.TransmitRaw(bs)
-	if err != nil {
-		return err
-	}
-	// Give byte-oriented responses the original encoding before parsing TLV lengths.
-	if raw, ok := response.(sgp22.ResponseAPDUUnmarshaler); ok {
-		return raw.UnmarshalResponseAPDU(bs)
-	}
-	var tlv bertlv.TLV
-	if err := tlv.UnmarshalBinary(bs); err != nil {
-		return err
-	}
-	return response.UnmarshalBERTLV(&tlv)
-}
-
-func (t *transmitter) TransmitRaw(command []byte) ([]byte, error) {
-	return t.card.exchange(command)
-}
-
-func (t *transmitter) Close() error {
-	return t.card.Close()
 }
 
 type cardTransmitter struct {
@@ -95,18 +54,26 @@ type cardTransmitter struct {
 	logger         *slog.Logger
 }
 
-func newCardTransmitter(logger *slog.Logger, channel SmartCardChannel, aid []byte, mss int) (*cardTransmitter, error) {
+// NewTransmitter connects to channel and opens a logical channel for AID.
+// The transmitter takes ownership of channel and disconnects it on failure or
+// when Close is called. Logger must not be nil.
+func NewTransmitter(ctx context.Context, logger *slog.Logger, channel SmartCardChannel, aid []byte, mss int) (Transmitter, error) {
 	if channel == nil {
 		return nil, errors.New("smart card channel is nil")
 	}
 	if mss < 1 || mss > maxMSS {
 		return nil, fmt.Errorf("MSS must be between 1 and %d: got %d", maxMSS, mss)
 	}
-	if err := channel.Connect(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, channel.Disconnect())
 	}
-
-	logicalChannel, err := channel.OpenLogicalChannel(aid)
+	if err := channel.Connect(ctx); err != nil {
+		return nil, errors.Join(err, channel.Disconnect())
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, channel.Disconnect())
+	}
+	logicalChannel, err := channel.OpenLogicalChannel(ctx, aid)
 	if err != nil {
 		return nil, errors.Join(err, channel.Disconnect())
 	}
@@ -130,7 +97,31 @@ func newCardTransmitter(logger *slog.Logger, channel SmartCardChannel, aid []byt
 	}, nil
 }
 
-func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
+func (t *cardTransmitter) Transmit(ctx context.Context, request bertlv.Marshaler, response bertlv.Unmarshaler) error {
+	req, err := request.MarshalBERTLV()
+	if err != nil {
+		return errors.Join(ErrCommandNotSent, err)
+	}
+	command, err := req.Bytes()
+	if err != nil {
+		return errors.Join(ErrCommandNotSent, err)
+	}
+	data, err := t.TransmitRaw(ctx, command)
+	if err != nil {
+		return err
+	}
+	// Give byte-oriented responses the original encoding before parsing TLV lengths.
+	if raw, ok := response.(sgp22.ResponseAPDUUnmarshaler); ok {
+		return raw.UnmarshalResponseAPDU(data)
+	}
+	var tlv bertlv.TLV
+	if err := tlv.UnmarshalBinary(data); err != nil {
+		return err
+	}
+	return response.UnmarshalBERTLV(&tlv)
+}
+
+func (t *cardTransmitter) TransmitRaw(ctx context.Context, command []byte) ([]byte, error) {
 	var responseData bytes.Buffer
 	request := wwanapdu.Request{CLA: 0x80, INS: 0xE2, Le: new(byte)}
 	var response wwanapdu.Response
@@ -139,10 +130,16 @@ func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
 		blockCount = 1 + (len(command)-1)/t.mss
 	}
 	if blockCount > maxStoreDataBlocks {
-		return nil, fmt.Errorf("command requires %d STORE DATA blocks; maximum is %d", blockCount, maxStoreDataBlocks)
+		return nil, fmt.Errorf("%w: command requires %d STORE DATA blocks; maximum is %d", ErrCommandNotSent, blockCount, maxStoreDataBlocks)
 	}
 	block := 0
 	for data := range slices.Chunk(command, t.mss) {
+		if err := ctx.Err(); err != nil {
+			if block == 0 {
+				return nil, errors.Join(ErrCommandNotSent, err)
+			}
+			return nil, err
+		}
 		request.Data = data
 		request.P1 = 0x11
 		request.P2 = byte(block)
@@ -150,7 +147,7 @@ func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
 			request.P1 = 0x91
 		}
 		var err error
-		if response, err = t.transmitAPDU(&request); err != nil {
+		if response, err = t.transmitAPDU(ctx, &request); err != nil {
 			return nil, err
 		}
 		block++
@@ -158,23 +155,22 @@ func (t *cardTransmitter) exchange(command []byte) ([]byte, error) {
 		if !response.HasMore() {
 			continue
 		}
-		if err := t.readCommandResponse(&responseData, response.SW2()); err != nil {
-			return nil, err
+		if err := t.readCommandResponse(ctx, &responseData, response.SW2()); err != nil {
+			return nil, errors.Join(ErrResponseIncomplete, err)
 		}
 	}
 	return responseData.Bytes(), nil
 }
 
-func (t *cardTransmitter) transmitAPDU(request *wwanapdu.Request) (wwanapdu.Response, error) {
+func (t *cardTransmitter) transmitAPDU(ctx context.Context, request *wwanapdu.Request) (wwanapdu.Response, error) {
 	t.setChannelToCLA(request, t.logicalChannel)
 	command, err := request.MarshalBinary()
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
 	t.logger.DebugContext(ctx, "send APDU",
 		"ins", request.INS, "length", len(command), "command", hexBytes(command))
-	b, err := t.channel.Transmit(command)
+	b, err := t.channel.Transmit(ctx, command)
 	if err == nil && len(b) < 2 {
 		err = errors.New("missing APDU status word")
 	}
@@ -205,7 +201,7 @@ func (t *cardTransmitter) setChannelToCLA(request *wwanapdu.Request, channel byt
 	}
 }
 
-func (t *cardTransmitter) readCommandResponse(responseData *bytes.Buffer, le byte) error {
+func (t *cardTransmitter) readCommandResponse(ctx context.Context, responseData *bytes.Buffer, le byte) error {
 	var err error
 	var request wwanapdu.Request
 	var response wwanapdu.Response
@@ -213,7 +209,10 @@ func (t *cardTransmitter) readCommandResponse(responseData *bytes.Buffer, le byt
 	request.INS = 0xC0
 	request.Le = &le
 	for {
-		if response, err = t.transmitAPDU(&request); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if response, err = t.transmitAPDU(ctx, &request); err != nil {
 			return err
 		}
 		responseData.Write(response.Data()) // bytes.Buffer.Write always returns a nil error.
@@ -232,8 +231,8 @@ func (t *cardTransmitter) Close() error {
 	)
 }
 
-func (t *transmitter) PortConfiguration() (iso7816.MEPMode, byte, byte) {
-	if p, ok := t.card.channel.(iso7816.PortProvider); ok {
+func (t *cardTransmitter) PortConfiguration() (iso7816.MEPMode, byte, byte) {
+	if p, ok := t.channel.(iso7816.PortProvider); ok {
 		return p.PortConfiguration()
 	}
 	return iso7816.SEP, 0, 0

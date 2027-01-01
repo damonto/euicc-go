@@ -68,20 +68,20 @@ func NewChannel(tx Transmitter, options ...Option) *Channel {
 // OpenChannel opens and initializes a logical-channel adapter. The opener
 // receives the requested MEP mode so it can acquire the appropriate access.
 // If initialization fails, OpenChannel closes the transport.
-func OpenChannel(open func(context.Context, MEPMode) (Transmitter, error), options ...Option) (*Channel, error) {
+func OpenChannel(parent context.Context, open func(context.Context, MEPMode) (Transmitter, error), options ...Option) (*Channel, error) {
 	cfg := applyOptions(options)
 	mode := SEP
 	if cfg.ports != nil {
 		mode = cfg.ports.mode
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
+	ctx, cancel := context.WithTimeout(parent, cfg.timeout)
 	tx, err := open(ctx, mode)
 	cancel()
 	if err != nil {
 		return nil, err
 	}
 	channel := cfg.newChannel(tx)
-	if err := channel.Connect(); err != nil {
+	if err := channel.Connect(parent); err != nil {
 		return nil, errors.Join(err, channel.Disconnect())
 	}
 	return channel, nil
@@ -92,11 +92,11 @@ func (cfg config) newChannel(tx Transmitter) *Channel {
 }
 
 // Connect initializes the eUICC transport.
-func (c *Channel) Connect() error {
+func (c *Channel) Connect(parent context.Context) error {
 	if c.closed {
 		return errors.New("smart card channel is closed")
 	}
-	ctx, cancel := c.newContext()
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	if c.ports != nil {
 		return c.initializePorts(ctx)
@@ -131,11 +131,11 @@ func (c *Channel) Disconnect() error {
 }
 
 // Transmit exchanges one raw APDU with the underlying transport.
-func (c *Channel) Transmit(command []byte) ([]byte, error) {
+func (c *Channel) Transmit(parent context.Context, command []byte) ([]byte, error) {
 	if c.closed {
 		return nil, errors.New("smart card channel is closed")
 	}
-	ctx, cancel := c.newContext()
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	command, err := c.commandAfterRefresh(ctx, command)
 	if err != nil {
@@ -155,7 +155,7 @@ func (c *Channel) Transmit(command []byte) ([]byte, error) {
 }
 
 // OpenLogicalChannel opens a channel and selects AID on it.
-func (c *Channel) OpenLogicalChannel(aid []byte) (byte, error) {
+func (c *Channel) OpenLogicalChannel(parent context.Context, aid []byte) (byte, error) {
 	if c.closed {
 		return 0, errors.New("smart card channel is closed")
 	}
@@ -165,14 +165,14 @@ func (c *Channel) OpenLogicalChannel(aid []byte) (byte, error) {
 	if c.channel != 0 || c.presented != 0 {
 		return 0, errors.New("logical channel is already open")
 	}
-	ctx, cancel := c.newContext()
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	channel, err := c.openChannel(ctx)
 	cancel()
 	if err != nil {
 		return 0, err
 	}
 	c.channel = channel
-	ctx, cancel = c.newContext()
+	ctx, cancel = context.WithTimeout(parent, c.timeout)
 	err = c.selectAID(ctx, channel, aid)
 	cancel()
 	if err != nil {

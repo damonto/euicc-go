@@ -46,7 +46,7 @@ func (f *storedTransferFixture) RemoveHandoff(_ context.Context, _, _ string) er
 	return nil
 }
 
-func (f *storedTransferFixture) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) error {
+func (f *storedTransferFixture) Transmit(ctx context.Context, req bertlv.Marshaler, res bertlv.Unmarshaler) error {
 	switch op := req.(type) {
 	case *sgp22.GetEuiccDataRequest:
 		return res.UnmarshalBERTLV(children(constructed(62), value(bertlv.Application.Primitive(26), make([]byte, 16))))
@@ -125,7 +125,7 @@ type verifyChangeCard struct {
 	operations []string
 }
 
-func (c *verifyChangeCard) TransmitRaw(raw []byte) ([]byte, error) {
+func (c *verifyChangeCard) TransmitRaw(ctx context.Context, raw []byte) ([]byte, error) {
 	c.operations = append(c.operations, "verify")
 	if len(c.replies) == 0 {
 		return nil, errors.New("lost response")
@@ -138,7 +138,7 @@ func (c *verifyChangeCard) TransmitRaw(raw []byte) ([]byte, error) {
 	return children(constructed(75), value(primitive(1), []byte{code})).Bytes()
 }
 
-func (c *verifyChangeCard) Transmit(req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
+func (c *verifyChangeCard) Transmit(ctx context.Context, req bertlv.Marshaler, resp bertlv.Unmarshaler) error {
 	op := req.(*sgp22v3.ProfileOperationRequest)
 	if op.Operation != sgp22.DisableProfile {
 		return errors.New("unexpected profile operation")

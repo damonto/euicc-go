@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
 	"github.com/damonto/euicc-go/sgp22"
 )
@@ -15,16 +14,19 @@ func TestDownloadPastePreservesOperatorRequirements(t *testing.T) {
 	f := installFlow{}
 	const qr = "LPA:1$download.example$ORDER-1$1.2.3$1$A14D8-971"
 	f.form.paste(qr, &f.status)
-	if !f.form.submit(&f, lpa.V2) || f.activation != qr || f.host != "download.example" {
+	if !f.form.submit(&f, lpa.V2) || f.activation == nil || f.host != "download.example" {
 		t.Fatalf("lost activation parameters: %+v", f)
+	}
+	if encoded, err := f.activation.MarshalText(); err != nil || string(encoded) != qr {
+		t.Fatalf("activation payload %q, error %v", encoded, err)
 	}
 }
 
 func TestTransferCodeRequiresV3BeforeIdentityPrompt(t *testing.T) {
 	code := "LPA:1$dp.example$ORDER$$$$BF6346BF2F005F3740" + strings.Repeat("00", 64)
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	defer m.cancel()
-	m.startInstall(false)
+	m.startInstall(downloadOperation, activationPage)
 	m.installUpdate(tea.PasteMsg{Content: code})
 	f := m.install
 	if cmd := m.installSubmit(); cmd != nil || f.page != activationPage || !strings.Contains(f.status, "--rsp-version v3") {
@@ -32,8 +34,11 @@ func TestTransferCodeRequiresV3BeforeIdentityPrompt(t *testing.T) {
 	}
 	m.version = lpa.V3
 	m.installSubmit()
-	if f.page != identityPage || f.activation != code {
+	if f.page != identityPage || f.activation == nil {
 		t.Fatal("v3 transfer code did not reach the identity page intact")
+	}
+	if encoded, err := f.activation.MarshalText(); err != nil || string(encoded) != code {
+		t.Fatalf("transfer payload %q, error %v", encoded, err)
 	}
 }
 
@@ -49,8 +54,9 @@ func TestReplaceDownloadOrder(t *testing.T) {
 	f.form.setCurrent("second.example")
 	f.form.focus = matchingField
 	f.form.setCurrent("SECOND")
-	if !f.form.submit(&f, lpa.V2) || f.activation != "LPA:1$second.example$SECOND" {
-		t.Fatalf("new order inherited the previous server's metadata: %q", f.activation)
+	if !f.form.submit(&f, lpa.V2) || f.activation == nil || f.activation.SMDP.Host != "second.example" ||
+		f.activation.MatchingID != "SECOND" || f.activation.OID != "" || f.activation.ConfirmationCodeRequired {
+		t.Fatalf("new order inherited the previous server's metadata: %+v", f.activation)
 	}
 }
 
@@ -66,20 +72,20 @@ func TestReplacingPayloadClearsPreviousConfirmation(t *testing.T) {
 
 type missingOrderCard struct {
 	installTestCard
-	activations []string
+	activations []*lpa.ActivationCode
 }
 
-func (c *missingOrderCard) Download(ctx context.Context, activation string, o *lpa.DownloadOptions, rpm lpa.RPMOptions) (app.InstallResult, error) {
+func (c *missingOrderCard) Download(ctx context.Context, activation *lpa.ActivationCode, o *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	c.activations = append(c.activations, activation)
 	if len(c.activations) == 1 {
-		return app.InstallResult{}, &sgp22.ServerError{Status: "Failed", Details: &sgp22.StatusCodeData{SubjectCode: "8.2.6", ReasonCode: "3.8"}}
+		return nil, &sgp22.ServerError{Status: sgp22.StatusFailed, Details: &sgp22.StatusCodeData{SubjectCode: "8.2.6", ReasonCode: "3.8"}}
 	}
-	return c.installTestCard.Download(ctx, activation, o, rpm)
+	return c.installTestCard.Download(ctx, activation, o)
 }
 
 func TestMissingMatchingIDAndPrefilledConfirmation(t *testing.T) {
 	c := new(missingOrderCard)
-	h := newInstallHarness(t, c, false)
+	h := newInstallHarness(t, c, downloadOperation)
 	h.m.installUpdate(tea.PasteMsg{Content: "download.example"})
 	for range 2 {
 		h.m.installUpdate(tea.KeyPressMsg{Code: tea.KeyTab})
@@ -97,14 +103,15 @@ func TestMissingMatchingIDAndPrefilledConfirmation(t *testing.T) {
 	h.until(consentPage)
 	h.key("y")
 	h.until(outcomePage)
-	if !h.m.install.outcome.Installed || len(c.activations) != 2 || c.activations[0] != "LPA:1$download.example$" || c.activations[1] != "LPA:1$download.example$ORDER-1" {
+	if !h.m.install.outcome.Installed || len(c.activations) != 2 || c.activations[0].SMDP.Host != "download.example" ||
+		c.activations[1].SMDP.Host != "download.example" || c.activations[0].MatchingID != "" || c.activations[1].MatchingID != "ORDER-1" {
 		t.Fatal("unexpected retry or missing outcome")
 	}
 }
 
 func TestDownloadProgressTracksStages(t *testing.T) {
-	m := newModel(nil)
-	m.install = &installFlow{page: progressPage, stage: lpa.DownloadStagePrepareDownload, status: string(lpa.DownloadStagePrepareDownload)}
+	m := newModel(t.Context(), nil)
+	m.install = &installFlow{page: progressPage, stage: lpa.DownloadStagePrepareDownload}
 	content := strings.Join(m.installPane(60, 8), "\n")
 	for _, want := range []string{"Preparing download", "Stage 2 of 3", "█", "▓", "░"} {
 		if !strings.Contains(content, want) {

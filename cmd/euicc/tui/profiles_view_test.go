@@ -1,21 +1,22 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"fmt"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 func TestProfileWorkspaceFollowsSelection(t *testing.T) {
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	m.screen, m.busy = profilesScreen, ""
 	for i := range 20 {
 		m.profiles = append(m.profiles, app.Profile{
-			Name: fmt.Sprintf("家庭 %02d", i), State: "disabled",
+			Name: fmt.Sprintf("家庭 %02d", i), State: sgp22.ProfileDisabled,
 			Provider: "Example", ICCID: fmt.Sprintf("8900000000000000%04d", i),
 		})
 	}
@@ -41,10 +42,10 @@ func TestProfileWorkspaceFollowsSelection(t *testing.T) {
 }
 
 func TestProfileFilterPreviewsWithoutCommitting(t *testing.T) {
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	m.screen, m.busy, m.input = filterScreen, "", "work"
 	m.profiles = []app.Profile{
-		{Name: "Home", State: "enabled"}, {Nickname: "Work", State: "disabled"},
+		{Name: "Home", State: sgp22.ProfileEnabled}, {Nickname: "Work", State: sgp22.ProfileDisabled},
 	}
 	body := strings.Join(m.profilePane(80, 12), "\n")
 	if !strings.Contains(body, "Work") || strings.Contains(body, "Home") || m.filter != "" {
@@ -54,7 +55,7 @@ func TestProfileFilterPreviewsWithoutCommitting(t *testing.T) {
 
 func TestCompactProfileSwitchShowsBothIdentities(t *testing.T) {
 	m, _ := setup(t)
-	m.screen, m.action, m.detail = confirmScreen, "enable", m.profiles[1]
+	m.screen, m.action, m.detail = confirmScreen, enableAction, m.profiles[1]
 	body := strings.Join(m.profilePane(37, 8), "\n")
 	for _, want := range []string{"Enable", "Travel", "Home", m.profiles[0].ICCID, m.profiles[1].ICCID} {
 		if !strings.Contains(body, want) {
@@ -64,7 +65,7 @@ func TestCompactProfileSwitchShowsBothIdentities(t *testing.T) {
 }
 
 func TestInspectorWaitsForCurrentSelection(t *testing.T) {
-	m := newModel(nil)
+	m := newModel(t.Context(), nil)
 	m.screen, m.busy, m.width, m.height = profilesScreen, "", 100, 30
 	m.profiles = []app.Profile{{ICCID: "111", Name: "First"}, {ICCID: "222", Name: "Second"}}
 	card := &testCard{rows: append([]app.Profile(nil), m.profiles...)}

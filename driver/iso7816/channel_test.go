@@ -38,7 +38,7 @@ func (f *fakeTransmitter) Close() error {
 func TestChannelConnectSendsInitializationAPDU(t *testing.T) {
 	fake := &fakeTransmitter{responses: [][]byte{{0x90, 0x00}}}
 	channel := NewChannel(fake)
-	if err := channel.Connect(); err != nil {
+	if err := channel.Connect(t.Context()); err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
 	if want := []byte(connectAPDU); !bytes.Equal(fake.requests[0], want) {
@@ -51,7 +51,7 @@ func TestOpenChannelUsesRequestedMEPMode(t *testing.T) {
 	configured := []byte{0x80, 1, 1, 0x90, 1, byte(MEPA1), 0x91, 1, 1, 0x90, 0x00}
 	transport := &fakeTransmitter{responses: [][]byte{configured, ok, ok, ok, ok, ok, ok, ok}}
 	optionCalls := 0
-	channel, err := OpenChannel(func(ctx context.Context, mode MEPMode) (Transmitter, error) {
+	channel, err := OpenChannel(t.Context(), func(ctx context.Context, mode MEPMode) (Transmitter, error) {
 		if mode != MEPA1 {
 			t.Fatalf("opener mode = %v, want %v", mode, MEPA1)
 		}
@@ -84,7 +84,7 @@ func TestOpenChannelClosesTransportOnInitializationFailure(t *testing.T) {
 		transmit: func(context.Context, []byte) ([]byte, error) { return nil, initErr },
 		closeErr: closeErr,
 	}
-	channel, err := OpenChannel(func(_ context.Context, mode MEPMode) (Transmitter, error) {
+	channel, err := OpenChannel(t.Context(), func(_ context.Context, mode MEPMode) (Transmitter, error) {
 		if mode != SEP {
 			t.Fatalf("opener mode = %v, want %v", mode, SEP)
 		}
@@ -102,7 +102,7 @@ func TestChannelOpenLogicalChannelSelectsAID(t *testing.T) {
 	}}
 	channel := NewChannel(fake)
 
-	got, err := channel.OpenLogicalChannel([]byte{0xA0, 0x00})
+	got, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0, 0x00})
 	if err != nil {
 		t.Fatalf("OpenLogicalChannel() error = %v", err)
 	}
@@ -121,10 +121,10 @@ func TestChannelOpenLogicalChannelRejectsSecondChannel(t *testing.T) {
 		{0x90, 0x00},
 	}}
 	channel := NewChannel(fake)
-	if _, err := channel.OpenLogicalChannel([]byte{0xA0}); err != nil {
+	if _, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0}); err != nil {
 		t.Fatalf("first OpenLogicalChannel() error = %v", err)
 	}
-	if _, err := channel.OpenLogicalChannel([]byte{0xA0}); err == nil {
+	if _, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0}); err == nil {
 		t.Fatal("second OpenLogicalChannel() error = nil")
 	}
 	if len(fake.requests) != 2 {
@@ -140,7 +140,7 @@ func TestChannelOpenLogicalChannelClosesWhenSelectFails(t *testing.T) {
 	}}
 	channel := NewChannel(fake)
 
-	_, err := channel.OpenLogicalChannel([]byte{0xA0, 0x00})
+	_, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0, 0x00})
 	if err == nil || !strings.Contains(err.Error(), "select AID: 6A82") {
 		t.Fatalf("OpenLogicalChannel() error = %v, want select failure", err)
 	}
@@ -158,7 +158,7 @@ func TestChannelDisconnectRetriesFailedSelectCleanup(t *testing.T) {
 		{0x90, 0x00},
 	}}
 	channel := NewChannel(fake)
-	if _, err := channel.OpenLogicalChannel([]byte{0xA0}); err == nil {
+	if _, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0}); err == nil {
 		t.Fatal("OpenLogicalChannel() error = nil")
 	}
 	if err := channel.Disconnect(); err != nil {
@@ -193,7 +193,7 @@ func TestChannelUsesFreshContextToCleanUpSelectTimeout(t *testing.T) {
 	}}
 	channel := NewChannel(fake, WithTimeout(20*time.Millisecond))
 
-	_, err := channel.OpenLogicalChannel([]byte{0xA0, 0x00})
+	_, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0, 0x00})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("OpenLogicalChannel() error = %v, want deadline exceeded", err)
 	}
@@ -207,7 +207,7 @@ func TestChannelNonPositiveTimeoutExpiresContextImmediately(t *testing.T) {
 		return nil, ctx.Err()
 	}}
 	channel := NewChannel(fake, WithTimeout(0))
-	if err := channel.Connect(); !errors.Is(err, context.DeadlineExceeded) {
+	if err := channel.Connect(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Connect() error = %v, want deadline exceeded", err)
 	}
 }
@@ -226,7 +226,7 @@ func TestChannelRejectsInvalidLogicalChannel(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeTransmitter{responses: [][]byte{tt.response}}
 			channel := NewChannel(fake)
-			_, err := channel.OpenLogicalChannel([]byte{0xA0, 0x00})
+			_, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0, 0x00})
 			if err == nil || err.Error() != tt.want {
 				t.Fatalf("OpenLogicalChannel() error = %v, want %q", err, tt.want)
 			}
@@ -244,7 +244,7 @@ func TestChannelDisconnectClosesLogicalChannelAndTransport(t *testing.T) {
 		{0x90, 0x00},
 	}}
 	channel := NewChannel(fake)
-	if _, err := channel.OpenLogicalChannel([]byte{0xA0}); err != nil {
+	if _, err := channel.OpenLogicalChannel(t.Context(), []byte{0xA0}); err != nil {
 		t.Fatalf("OpenLogicalChannel() error = %v", err)
 	}
 	if err := channel.Disconnect(); err != nil {
@@ -262,7 +262,7 @@ func TestChannelDisconnectClosesLogicalChannelAndTransport(t *testing.T) {
 func TestChannelAPDUStatusHandling(t *testing.T) {
 	fake := &fakeTransmitter{responses: [][]byte{{0x6A, 0x82}}}
 	channel := NewChannel(fake)
-	got, err := channel.Transmit([]byte{0x00})
+	got, err := channel.Transmit(t.Context(), []byte{0x00})
 	if err != nil {
 		t.Fatalf("Transmit() error = %v", err)
 	}
@@ -283,20 +283,20 @@ func TestMEPRefreshClosesAndReopensCommandPort(t *testing.T) {
 			{0x90, 0}, {0x90, 0}, {0x90, 0}, // TERMINAL RESPONSE and reinitialization
 		}}
 		c := NewChannel(fake, WithMEP(MEPB, 1, 1))
-		id, err := c.OpenLogicalChannel([]byte{0xa0})
+		id, err := c.OpenLogicalChannel(t.Context(), []byte{0xa0})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if resp, err := c.Transmit([]byte{0x81, 0xe2, 0, 0}); err != nil || !bytes.Equal(resp, []byte{7, 0x90, 0}) {
+		if resp, err := c.Transmit(t.Context(), []byte{0x81, 0xe2, 0, 0}); err != nil || !bytes.Equal(resp, []byte{7, 0x90, 0}) {
 			t.Fatalf("switch result %x, %v", resp, err)
 		}
 		if reuse {
 			fake.responses = append(fake.responses, []byte{4, 0x90, 0}, []byte{0x90, 0}, []byte{0x90, 0}, []byte{0x90, 0})
-			if _, err := c.Transmit([]byte{0x8d, 0xe2, 0, 0}); err == nil {
+			if _, err := c.Transmit(t.Context(), []byte{0x8d, 0xe2, 0, 0}); err == nil {
 				t.Fatal("transmitted a protected APDU after REFRESH")
 			}
 			cmd := []byte{0x81, 0xe2, 0, 0}
-			if _, err := c.Transmit(cmd); err != nil {
+			if _, err := c.Transmit(t.Context(), cmd); err != nil {
 				t.Fatal(err)
 			}
 			if fake.requests[len(fake.requests)-1][0] != 0xc0 || cmd[0] != 0x81 {

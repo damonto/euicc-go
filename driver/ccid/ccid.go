@@ -38,11 +38,11 @@ func NewWithReader(reader string, options ...iso7816.Option) *Reader {
 	}
 }
 
-func (c *Reader) ListReaders() ([]string, error) {
+func (c *Reader) ListReaders(parent context.Context) ([]string, error) {
 	if c.closed {
 		return nil, errors.New("ccid reader is closed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	ctx, cancel := context.WithTimeout(parent, defaultTimeout)
 	defer cancel()
 	return wwanccid.ListReaders(ctx)
 }
@@ -59,7 +59,7 @@ func (c *Reader) SetReader(reader string) error {
 	return nil
 }
 
-func (c *Reader) Connect() error {
+func (c *Reader) Connect(parent context.Context) error {
 	if c.closed {
 		return errors.New("ccid reader is closed")
 	}
@@ -70,7 +70,7 @@ func (c *Reader) Connect() error {
 		return errors.New("ccid reader is required")
 	}
 
-	channel, err := iso7816.OpenChannel(func(ctx context.Context, mode iso7816.MEPMode) (iso7816.Transmitter, error) {
+	channel, err := iso7816.OpenChannel(parent, func(ctx context.Context, mode iso7816.MEPMode) (iso7816.Transmitter, error) {
 		if mode == iso7816.SEP {
 			return wwanccid.Open(ctx, c.reader)
 		}
@@ -97,20 +97,20 @@ func (c *Reader) Disconnect() error {
 	return channel.Disconnect()
 }
 
-func (c *Reader) Transmit(command []byte) ([]byte, error) {
+func (c *Reader) Transmit(parent context.Context, command []byte) ([]byte, error) {
 	channel, err := c.smartCardChannel()
 	if err != nil {
 		return nil, err
 	}
-	return channel.Transmit(command)
+	return channel.Transmit(parent, command)
 }
 
-func (c *Reader) OpenLogicalChannel(aid []byte) (byte, error) {
+func (c *Reader) OpenLogicalChannel(parent context.Context, aid []byte) (byte, error) {
 	channel, err := c.smartCardChannel()
 	if err != nil {
 		return 0, err
 	}
-	return channel.OpenLogicalChannel(aid)
+	return channel.OpenLogicalChannel(parent, aid)
 }
 
 func (c *Reader) CloseLogicalChannel(logicalChannel byte) error {

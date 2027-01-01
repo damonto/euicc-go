@@ -19,7 +19,7 @@ type deletionCard struct {
 	deleted bool
 }
 
-func (c *deletionCard) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) error {
+func (c *deletionCard) Transmit(ctx context.Context, req bertlv.Marshaler, res bertlv.Unmarshaler) error {
 	switch req := req.(type) {
 	case *sgp22.ProfileInfoListRequest[sgp22.ProfileInfo, *sgp22.ProfileInfo]:
 		fields := []*bertlv.TLV{bertlv.NewValue(sgp22.TagICCID, c.id)}
@@ -39,6 +39,20 @@ func (c *deletionCard) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) er
 	}
 }
 
+func TestProfilesUseDefaultLPAEdition(t *testing.T) {
+	const id = "0123456789012345678"
+	iccid, err := sgp22.NewICCID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := &deletionCard{id: iccid, state: []byte{1}}
+	session := &cardSession{client: &lpa.Client{APDU: card}}
+	profiles, err := session.Profiles(t.Context())
+	if err != nil || len(profiles) != 1 || profiles[0].ICCID != id || profiles[0].State != sgp22.ProfileEnabled || profiles[0].Port != nil {
+		t.Fatalf("profiles=%+v err=%v", profiles, err)
+	}
+}
+
 func TestDeleteRequiresCurrentDisabledState(t *testing.T) {
 	const id = "0123456789012345678"
 	iccid, err := sgp22.NewICCID(id)
@@ -55,7 +69,7 @@ func TestDeleteRequiresCurrentDisabledState(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			card := &deletionCard{id: iccid, state: tt.state}
 			s := &cardSession{client: &lpa.Client{APDU: card}}
-			err := s.Delete(id)
+			err := s.Delete(t.Context(), id)
 			if (err == nil) != tt.deleted || card.deleted != tt.deleted {
 				t.Fatalf("deleted=%v, error=%v", card.deleted, err)
 			}

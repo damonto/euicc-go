@@ -2,6 +2,7 @@ package lpa
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 
@@ -10,8 +11,8 @@ import (
 	sgp22v3 "github.com/damonto/euicc-go/sgp22/v3"
 )
 
-func (c *Client) EUICCChallenge() ([]byte, error) {
-	euiccChallenge, err := sgp22.InvokeAPDU(c.APDU, new(sgp22.GetEuiccChallengeRequest))
+func (c *Client) EUICCChallenge(ctx context.Context) ([]byte, error) {
+	euiccChallenge, err := sgp22.InvokeAPDU(ctx, c.APDU, new(sgp22.GetEuiccChallengeRequest))
 	if err != nil {
 		return nil, err
 	}
@@ -19,18 +20,18 @@ func (c *Client) EUICCChallenge() ([]byte, error) {
 }
 
 // EUICCInfo1 reads the RSP version and CI key identifiers in card preference order.
-func (c *Client) EUICCInfo1() (*sgp22.EUICCInfo1, error) {
+func (c *Client) EUICCInfo1(ctx context.Context) (*sgp22.EUICCInfo1, error) {
 	var info sgp22v3.EUICCInfo1
-	if err := c.APDU.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
+	if err := c.APDU.Transmit(ctx, &sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion1}, &info); err != nil {
 		return nil, err
 	}
 	return (*sgp22.EUICCInfo1)(&info), nil
 }
 
 // EUICCInfo2 reads the card versions, resources, capabilities and certification information.
-func (c *Client) EUICCInfo2() (*sgp22.EUICCInfo2, error) {
+func (c *Client) EUICCInfo2(ctx context.Context) (*sgp22.EUICCInfo2, error) {
 	var info sgp22v3.EUICCInfo2
-	if err := c.APDU.Transmit(&sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion2}, &info); err != nil {
+	if err := c.APDU.Transmit(ctx, &sgp22.GetEuiccInfoRequest{Version: sgp22.EuiccInfoVersion2}, &info); err != nil {
 		return nil, err
 	}
 	return (*sgp22.EUICCInfo2)(&info), nil
@@ -38,14 +39,14 @@ func (c *Client) EUICCInfo2() (*sgp22.EUICCInfo2, error) {
 
 // Some cards supply capabilities only in EUICCInfo2. The source of these
 // bits is independent of the client's configured authentication version.
-func (c *Client) cardCapabilities(info *sgp22.EUICCInfo1) (sgp22.CapabilityBits, error) {
+func (c *Client) cardCapabilities(ctx context.Context, info *sgp22.EUICCInfo1) (sgp22.CapabilityBits, error) {
 	if info.RSPCapabilities != nil {
 		return info.RSPCapabilities, nil
 	}
 	if info.LowestSVN.Major != 2 || info.HighestSVN != nil || info.SigningKeyIDsV3 != nil {
 		return nil, errors.New("inconsistent eUICC version and capabilities")
 	}
-	info2, err := c.EUICCInfo2()
+	info2, err := c.EUICCInfo2(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +60,12 @@ var errBPPTransactionMismatch = errors.New("BPP transaction ID mismatch")
 
 type prepareDownloadRequest = sgp22.PrepareDownloadRequest[sgp22.LoadBoundProfilePackageResponse]
 
-func (session rspSession) fetchBoundProfilePackage(request *prepareDownloadRequest) (*bertlv.TLV, error) {
-	pkgRequest, err := sgp22.InvokeAPDU(session.client.APDU, request)
+func (session rspSession) fetchBoundProfilePackage(ctx context.Context, request *prepareDownloadRequest) (*bertlv.TLV, error) {
+	pkgRequest, err := sgp22.InvokeAPDU(ctx, session.client.APDU, request)
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := sgp22.InvokeHTTP(session.client.HTTP, session.address, pkgRequest)
+	pkg, err := sgp22.InvokeHTTP(ctx, session.client.HTTP, session.address, pkgRequest)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,7 @@ func (session rspSession) fetchBoundProfilePackage(request *prepareDownloadReque
 // ListNotification retrieves a list of notifications from the eUICC.
 //
 // See SGP.22 v3.1 §5.7.9, ES10b.ListNotification.
-func (c *Client) ListNotification(filters ...sgp22.NotificationEvent) ([]*sgp22.NotificationMetadata, error) {
+func (c *Client) ListNotification(ctx context.Context, filters ...sgp22.NotificationEvent) ([]*sgp22.NotificationMetadata, error) {
 	// Both editions encode the common filters identically. Use the full
 	// decoder so old queue entries remain readable after switching editions.
 	request := sgp22v3.ListNotificationRequest{Filter: make(map[sgp22v3.NotificationEvent]bool, len(filters))}
@@ -87,7 +88,7 @@ func (c *Client) ListNotification(filters ...sgp22.NotificationEvent) ([]*sgp22.
 		}
 		request.Filter[sgp22v3.NotificationEvent(event)] = true
 	}
-	response, err := sgp22.InvokeAPDU(c.APDU, &request)
+	response, err := sgp22.InvokeAPDU(ctx, c.APDU, &request)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func (c *Client) ListNotification(filters ...sgp22.NotificationEvent) ([]*sgp22.
 // Search Criteria:
 // - [sgp22.SequenceNumber]: The sequence number of the notification.
 // - [sgp22.NotificationEvent]: The event type of the notification.
-func (c *Client) RetrieveNotificationList(searchCriteria any) ([]*sgp22.PendingNotification, error) {
+func (c *Client) RetrieveNotificationList(ctx context.Context, searchCriteria any) ([]*sgp22.PendingNotification, error) {
 	var request sgp22v3.RetrieveNotificationsListRequest
 	var err error
 	switch v := searchCriteria.(type) {
@@ -117,7 +118,7 @@ func (c *Client) RetrieveNotificationList(searchCriteria any) ([]*sgp22.PendingN
 	if err != nil {
 		return nil, fmt.Errorf("marshal notification search criteria: %w", err)
 	}
-	response, err := sgp22.InvokeAPDU(c.APDU, &request)
+	response, err := sgp22.InvokeAPDU(ctx, c.APDU, &request)
 	if err != nil {
 		return nil, err
 	}
@@ -141,8 +142,8 @@ func (c *Client) validateNotificationEvent(event sgp22.NotificationEvent) error 
 // RemoveNotificationFromList removes a notification from the eUICC's notification list.
 //
 // See SGP.22 v3.1 §5.7.11, ES10b.RemoveNotificationFromList.
-func (c *Client) RemoveNotificationFromList(sequenceNumber sgp22.SequenceNumber) error {
-	_, err := sgp22.InvokeAPDU(c.APDU, &sgp22.NotificationSentRequest{
+func (c *Client) RemoveNotificationFromList(ctx context.Context, sequenceNumber sgp22.SequenceNumber) error {
+	_, err := invokeCardWrite(ctx, c.APDU, &sgp22.NotificationSentRequest{
 		SequenceNumber: sequenceNumber,
 	})
 	return err

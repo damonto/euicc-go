@@ -23,6 +23,7 @@ type installJob struct {
 type installPrompt struct {
 	job                            *installJob
 	page                           installPage
+	stage                          lpa.DownloadStage
 	text, name, provider, iccid    string
 	class, policy, providerMessage string
 	reply                          chan installAnswer
@@ -37,9 +38,8 @@ type installFinished struct {
 	transferCode    string
 	freeStorage     *uint64
 	job             *installJob
-	result          app.InstallResult
-	entries         []sgp22.EventEntry
-	resend          bool
+	outcome         lpa.ProfileResult
+	operation       installOperation
 	requestMatching bool
 	err             error
 }
@@ -75,10 +75,11 @@ func (j *installJob) ask(ctx context.Context, p installPrompt) (string, error) {
 
 func (j *installJob) options(device lpa.DeviceInfo, confirmation string) *lpa.DownloadOptions {
 	return &lpa.DownloadOptions{
+		RPM:    &lpa.RPMOptions{Confirm: j.confirmRPM},
 		Device: device,
 		OnProgress: func(stage lpa.DownloadStage) {
 			select {
-			case j.updates <- installPrompt{job: j, page: progressPage, text: string(stage)}:
+			case j.updates <- installPrompt{job: j, page: progressPage, stage: stage}:
 			case <-j.ctx.Done():
 			}
 		},
@@ -105,12 +106,16 @@ func (j *installJob) options(device lpa.DeviceInfo, confirmation string) *lpa.Do
 			}
 			return err
 		},
-		GetConfirmationCode: func(ctx context.Context) (string, error) {
-			if confirmation != "" {
-				return confirmation, nil
-			}
-			return j.ask(ctx, installPrompt{page: codePage})
-		},
+		GetConfirmationCode: j.confirmationCode(confirmation),
+	}
+}
+
+func (j *installJob) confirmationCode(value string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		if value != "" {
+			return value, nil
+		}
+		return j.ask(ctx, installPrompt{page: codePage})
 	}
 }
 
@@ -140,86 +145,35 @@ func (j *installJob) confirmRPM(ctx context.Context, commands []lpa.RPMCommand) 
 	return err
 }
 
-func (m *model) runInstall(event sgp22.EventEntry) tea.Cmd {
+func (m *model) runInstall() tea.Cmd {
 	f := m.install
-	transferICCID, eid, tac := f.transferICCID, f.destinationEID, f.destinationTAC
-	rpm, pollICCID := f.rpm, f.pollICCID
-	recoveryICCID := f.recoveryICCID
-	activation, server, device, discovery := f.activation, f.server, f.device, f.discovery
-	processingEvent := f.page == eventsPage
-	confirmation := f.form.confirmation
-	missingMatching := f.form.matching == "" && activation != ""
-	f.stage = ""
-	if processingEvent {
-		f.host = event.Address
-	}
-	f.activation = ""
-	return m.installCommand(false, func(j *installJob, card app.Session) installFinished {
-		var res installFinished
-		switch {
-		case rpm:
-			opts := lpa.RPMOptions{Device: device, Confirm: j.confirmRPM}
-			var results []lpa.RPMResult
-			var err error
-			if pollICCID != "" {
-				results, err = card.PollProfile(j.ctx, pollICCID, opts)
-			} else {
-				results, err = card.RunRPM(j.ctx, activation, opts)
-			}
-			res.result.RPM = results
-			res.result.NotificationPending = errors.Is(err, lpa.ErrNotificationPending)
-			res.err = err
-		case transferICCID != "":
-			res.transferCode, res.err = card.Transfer(j.ctx, transferICCID, lpa.TransferOptions{Device: device, TargetEID: eid, TargetTAC: tac, Confirm: j.confirmTransfer, GetConfirmationCode: j.options(device, confirmation).GetConfirmationCode})
-		case recoveryICCID != "":
-			res.result, res.err = card.Recover(j.ctx, recoveryICCID, j.options(device, confirmation), lpa.RPMOptions{Confirm: j.confirmRPM})
-		case processingEvent:
-			res.entries, res.result, res.err = card.ProcessEvent(j.ctx, event, j.options(device, confirmation), lpa.RPMOptions{Device: device, Confirm: j.confirmRPM})
-		case discovery:
-			res.entries, res.err = card.DiscoverEvents(j.ctx, server, device)
-			if res.entries == nil && res.err == nil {
-				res.entries = []sgp22.EventEntry{}
-			}
-		default:
-			res.result, res.err = card.Download(j.ctx, activation, j.options(device, confirmation), lpa.RPMOptions{Confirm: j.confirmRPM})
-			// A missing matching ID may be valid for EID-bound orders. Ask for
-			// it only after the server declines that lookup, before consent.
-			var details *sgp22.StatusCodeData
-			if !j.consentReached && !res.result.Installed && missingMatching && errors.As(res.err, &details) {
-				res.requestMatching = details.SubjectCode == "8.2.6" || (details.SubjectCode == "8.1.1" && details.ReasonCode == "2.2")
-			}
-		}
-		return res
-	})
+	request := f.installRequest
+	request.confirmation = f.form.confirmation
+	f.activation = nil
+	return m.startInstallJob(request)
 }
 
-func (m *model) resendInstallNotification() tea.Cmd {
-	return m.installCommand(true, func(j *installJob, card app.Session) installFinished {
-		return installFinished{err: card.SendNotifications(j.ctx)}
-	})
-}
-
-func (m *model) installCommand(resend bool, do func(*installJob, app.Session) installFinished) tea.Cmd {
+func (m *model) startInstallJob(request installRequest) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	job := &installJob{ctx: ctx, cancel: cancel, updates: make(chan installPrompt)}
 	conn := m.conn
 	f := m.install
-	f.job = job
+	f.job, f.stage = job, ""
 	f.page, f.input, f.status = progressPage, "", "Contacting card…"
 	work := func() tea.Msg {
 		conn.mu.Lock()
 		defer conn.mu.Unlock()
 		if ctx.Err() != nil {
-			return installFinished{job: job, resend: resend, err: ctx.Err()}
+			return installFinished{job: job, operation: request.operation, err: ctx.Err()}
 		}
 		if conn.closed || conn.card == nil {
-			return installFinished{job: job, resend: resend, err: errors.New("card session closed")}
+			return installFinished{job: job, operation: request.operation, err: errors.New("card session closed")}
 		}
-		res := do(job, conn.card)
-		if res.result.Installed {
-			res.freeStorage = readFreeStorage(conn.card)
+		res := request.execute(job, conn.card)
+		if res.outcome.Installed {
+			res.freeStorage = readFreeStorage(ctx, conn.card)
 		}
-		res.job, res.resend = job, resend
+		res.job, res.operation = job, request.operation
 		return res
 	}
 	return tea.Batch(work, job.listen)

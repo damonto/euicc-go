@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -12,24 +13,24 @@ type storageTestCard struct {
 	err  error
 }
 
-func (c *storageTestCard) FreeStorageBytes() (uint64, error) { return c.free, c.err }
+func (c *storageTestCard) FreeStorageBytes(context.Context) (uint64, error) { return c.free, c.err }
 
 func TestHeaderReportsCurrentCardStorage(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	m, c := setup(t)
-	id, _ := c.EID()
+	id, _ := c.EID(t.Context())
 	if !strings.Contains(m.View().Content, "EID "+id+"   Free space 8 KiB") {
 		t.Fatal(m.View().Content)
 	}
 	card := &storageTestCard{testCard: c}
 	m.conn.card = card
 	m.detail = c.rows[0]
-	drain(m, m.write("rename", "Work"))
+	drain(m, m.write(renameAction, "Work"))
 	if !strings.Contains(m.View().Content, "Free space 0 KiB") {
 		t.Fatal(m.View().Content)
 	}
 	card.err = errors.New("unavailable")
-	drain(m, m.write("rename", "Home"))
+	drain(m, m.write(renameAction, "Home"))
 	if m.stale || !strings.Contains(m.View().Content, "Free space unavailable") {
 		t.Fatal(m.View().Content)
 	}

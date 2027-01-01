@@ -31,7 +31,7 @@ type ES9HandleNotificationResponse struct {
 
 func (r *ES9HandleNotificationResponse) FunctionExecutionStatus() *ExecutionStatus {
 	// HandleNotification does not return an ExecutionStatus.
-	return &ExecutionStatus{Status: "Executed-Success"}
+	return &ExecutionStatus{Status: StatusExecutedSuccess}
 }
 
 // ES9CancelSessionRequest is used to cancel a session.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -201,7 +202,7 @@ func cardPlatform(info *sgp22.EUICCInfo2) *CardPlatform {
 	return p
 }
 
-func (s *cardSession) CardInfo() (CardInfo, error) {
+func (s *cardSession) CardInfo(ctx context.Context) (CardInfo, error) {
 	var card CardInfo
 	var failures []error
 	record := func(label string, err error) {
@@ -209,17 +210,17 @@ func (s *cardSession) CardInfo() (CardInfo, error) {
 		failures = append(failures, problem)
 		card.ReadErrors = append(card.ReadErrors, problem.Error())
 	}
-	if eid, err := s.EID(); err != nil {
+	if eid, err := s.EID(ctx); err != nil {
 		record("EID", err)
 	} else {
 		card.EID = eid
 	}
-	if info, err := s.client.EUICCInfo2(); err != nil {
+	if info, err := s.client.EUICCInfo2(ctx); err != nil {
 		record("EUICCInfo2", err)
 	} else {
 		card.CardPlatform = cardPlatform(info)
 	}
-	if a, err := s.client.EUICCConfiguredAddresses(); err != nil {
+	if a, err := s.client.EUICCConfiguredAddresses(ctx); err != nil {
 		record("configured addresses", err)
 	} else {
 		card.Addresses = &CardAddresses{
@@ -230,7 +231,7 @@ func (s *cardSession) CardInfo() (CardInfo, error) {
 			card.Addresses.CIList = append(card.Addresses.CIList, ConfiguredCI{KeyID: fmt.Sprintf("%X", ci.KeyID), Name: ci.Name})
 		}
 	}
-	if i, err := s.client.EUICCInfo1(); err != nil {
+	if i, err := s.client.EUICCInfo1(ctx); err != nil {
 		record("EUICCInfo1", err)
 	} else {
 		id := cardIdentity(sgp22.EUICCInfo(*i))

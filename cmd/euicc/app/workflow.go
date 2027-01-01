@@ -20,13 +20,6 @@ type Notification struct {
 	ICCID     string `json:"iccid,omitempty"`
 }
 
-type InstallResult struct {
-	RPM                 []lpa.RPMResult `json:"-"`
-	Installed           bool            `json:"installed"`
-	NotificationPending bool            `json:"notification_pending"`
-	ISDPAID             string          `json:"isdp_aid,omitempty"`
-}
-
 // ProviderMessage formats provider-controlled text for display during consent.
 func ProviderMessage(m *sgp22.LocalisedTextMessage) string {
 	if m == nil {
@@ -37,14 +30,14 @@ func ProviderMessage(m *sgp22.LocalisedTextMessage) string {
 
 // RPMCommandLabel describes the target profile and its policy for consent.
 func RPMCommandLabel(cmd lpa.RPMCommand) string {
-	label := cmd.Action
+	label := string(cmd.Action)
 	if cmd.ICCID != "" {
 		label += " " + cmd.ICCID
 	}
 	if cmd.ProfileOwnerOID != "" {
 		label += " for profile owner " + cmd.ProfileOwnerOID
 	}
-	if cmd.Action == "list" {
+	if cmd.Action == lpa.RPMList {
 		if cmd.RequestedTags == nil {
 			label += " [default profile fields]"
 		} else {
@@ -53,10 +46,9 @@ func RPMCommandLabel(cmd lpa.RPMCommand) string {
 	}
 	for _, change := range cmd.MetadataUpdates {
 		name := rpmFieldName(change.Tag)
-		switch string(change.Tag) {
-		case "\x91", "\x92", "\x9b":
-			label += fmt.Sprintf(" [set %s to %q]", name, change.Text)
-		default:
+		if change.Text != nil {
+			label += fmt.Sprintf(" [set %s to %q]", name, *change.Text)
+		} else {
 			label += " [replace " + name + "]"
 		}
 	}
@@ -87,7 +79,7 @@ func RPMResultLines(results []lpa.RPMResult) []string {
 	for i, result := range results {
 		lines = append(lines, fmt.Sprintf("RPM package %d: %d of %d command results", i+1, len(result.Outcomes), len(result.Commands)))
 		for _, outcome := range result.Outcomes {
-			target := outcome.Action
+			target := string(outcome.Action)
 			if outcome.ICCID != "" {
 				target += " " + outcome.ICCID
 			}
@@ -119,25 +111,25 @@ func ParseDeviceInfo(identifier string, version lpa.Version) (lpa.DeviceInfo, er
 	return lpa.DeviceInfo{IMEI: identifier}, nil
 }
 
-func (s *cardSession) Delete(iccid string) error {
+func (s *cardSession) Delete(ctx context.Context, iccid string) error {
 	id, err := sgp22.NewICCID(iccid)
 	if err != nil {
 		return err
 	}
-	p, err := s.client.ProfileDetails(id)
+	p, err := s.client.ProfileDetails(ctx, id)
 	if err != nil {
 		return err
 	}
 	if !p.HasField(sgp22.TagProfileState) || p.ProfileState != sgp22.ProfileDisabled {
 		return errors.New("only a disabled profile can be deleted")
 	}
-	return s.client.DeleteProfile(id)
+	return s.client.DeleteProfile(ctx, id)
 }
 
 var notificationOperations = [...]string{"install", "enable", "disable", "delete", "rpm-enable", "rpm-disable", "rpm-delete", "rpm-result"}
 
-func (s *cardSession) Notifications() ([]Notification, error) {
-	entries, err := s.client.ListNotification()
+func (s *cardSession) Notifications(ctx context.Context) ([]Notification, error) {
+	entries, err := s.client.ListNotification(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -152,17 +144,12 @@ func (s *cardSession) Notifications() ([]Notification, error) {
 }
 
 func (s *cardSession) SendNotifications(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	client := *s.client
-	client.HTTP = client.HTTP.WithContext(ctx)
-	return client.SendNotifications()
+	return s.client.SendNotifications(ctx)
 }
 
 func (s *cardSession) deviceInfo(device lpa.DeviceInfo) lpa.DeviceInfo {
 	if s.target.MEP != iso7816.SEP {
-		device.Capabilities.V3.FormFactor = 1 // SGP.22 §2.12 restricts MEP to non-removable eUICCs.
+		device.Capabilities.V3.FormFactor = sgp22.FormFactorFixed // SGP.22 §2.12 restricts MEP to non-removable eUICCs.
 	}
 	return device
 }
@@ -173,67 +160,34 @@ func (s *cardSession) terminalOptions(opts *lpa.DownloadOptions) (*lpa.DownloadO
 	}
 	options := *opts
 	options.Device = s.deviceInfo(opts.Device)
+	if opts.RPM != nil {
+		rpm := *opts.RPM
+		rpm.TargetPort = s.target.Port
+		options.RPM = &rpm
+	}
 	return &options, nil
 }
 
-func installOutcome(receipt *sgp22.LoadBoundProfilePackageResponse, err error) InstallResult {
-	out := InstallResult{NotificationPending: errors.Is(err, lpa.ErrNotificationPending)}
-	// The LPA can also return a receipt for a mismatched transaction. Only
-	// trust a successful card decision after the transaction checks passed.
-	if receipt != nil && (err == nil || out.NotificationPending || errors.Is(err, lpa.ErrRecoveryCleanup) || errors.Is(err, lpa.ErrFollowupRPM)) && receipt.Valid() == nil {
-		out.Installed = true
-		out.ISDPAID = receipt.ISDPAID().String()
-	}
-	return out
-}
-
-func managementOutcome(result *lpa.ManagementEventResult, err error) InstallResult {
-	if result == nil {
-		return InstallResult{}
-	}
-	outcome := installOutcome(result.Installation, err)
-	outcome.RPM = result.RPM
-	return outcome
-}
-
-func (s *cardSession) Download(ctx context.Context, code string, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) (InstallResult, error) {
-	var ac *lpa.ActivationCode
-	if code != "" {
-		ac = new(lpa.ActivationCode)
-		if err := ac.UnmarshalText([]byte(code)); err != nil {
-			return InstallResult{}, errors.New("invalid activation code")
-		}
-	}
+func (s *cardSession) Download(ctx context.Context, code *lpa.ActivationCode, opts *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	options, err := s.terminalOptions(opts)
 	if err != nil {
-		return InstallResult{}, err
+		return nil, err
 	}
-	rpm.TargetPort = s.target.Port
-	result, err := s.client.DownloadProfileWithRPM(ctx, ac, options, rpm)
-	return managementOutcome(result, err), err
+	return s.client.DownloadProfile(ctx, code, options)
 }
 
-func (s *cardSession) PollProfile(ctx context.Context, iccid string, opts lpa.RPMOptions) ([]lpa.RPMResult, error) {
+func (s *cardSession) PollProfile(ctx context.Context, iccid string, device lpa.DeviceInfo, opts lpa.RPMOptions) ([]lpa.RPMResult, error) {
 	id, err := sgp22.NewICCID(iccid)
 	if err != nil {
 		return nil, err
 	}
-	opts.Device = s.deviceInfo(opts.Device)
 	opts.TargetPort = s.target.Port
-	return s.client.PollProfile(ctx, id, opts)
+	return s.client.PollProfile(ctx, id, s.deviceInfo(device), opts)
 }
 
-func (s *cardSession) RunRPM(ctx context.Context, code string, opts lpa.RPMOptions) ([]lpa.RPMResult, error) {
-	var ac *lpa.ActivationCode
-	if code != "" {
-		ac = new(lpa.ActivationCode)
-		if err := ac.UnmarshalText([]byte(code)); err != nil {
-			return nil, err
-		}
-	}
-	opts.Device = s.deviceInfo(opts.Device)
+func (s *cardSession) RunRPM(ctx context.Context, code *lpa.ActivationCode, device lpa.DeviceInfo, opts lpa.RPMOptions) ([]lpa.RPMResult, error) {
 	opts.TargetPort = s.target.Port
-	return s.client.RunRPM(ctx, ac, opts)
+	return s.client.RunRPM(ctx, code, s.deviceInfo(device), opts)
 }
 
 func (s *cardSession) Transfer(ctx context.Context, id string, opts lpa.TransferOptions) (string, error) {
@@ -256,25 +210,12 @@ func (s *cardSession) Transfer(ctx context.Context, id string, opts lpa.Transfer
 	return string(text), err
 }
 
-func eventList(raw []*sgp22.EventEntry) []sgp22.EventEntry {
-	if raw == nil {
-		return nil
-	}
-	entries := make([]sgp22.EventEntry, 0, len(raw))
-	for _, entry := range raw {
-		if entry != nil {
-			entries = append(entries, *entry)
-		}
-	}
-	return entries
-}
-
 func (s *cardSession) DiscoverEvents(ctx context.Context, host string, device lpa.DeviceInfo) ([]sgp22.EventEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if host == "" {
-		addresses, err := s.client.EUICCConfiguredAddresses()
+		addresses, err := s.client.EUICCConfiguredAddresses(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -283,23 +224,13 @@ func (s *cardSession) DiscoverEvents(ctx context.Context, host string, device lp
 			return nil, errors.New("no root SM-DS configured on the card; specify a discovery hostname")
 		}
 	}
-	entries, err := s.client.Discovery(ctx, &url.URL{Scheme: "https", Host: host}, s.deviceInfo(device), "")
-	return eventList(entries), err
+	return s.client.Discovery(ctx, &url.URL{Scheme: "https", Host: host}, s.deviceInfo(device), "")
 }
 
-func (s *cardSession) ProcessEvent(ctx context.Context, event sgp22.EventEntry, opts *lpa.DownloadOptions, rpm lpa.RPMOptions) ([]sgp22.EventEntry, InstallResult, error) {
+func (s *cardSession) ProcessEvent(ctx context.Context, event sgp22.EventEntry, opts *lpa.DownloadOptions) (*lpa.ProfileResult, error) {
 	options, err := s.terminalOptions(opts)
 	if err != nil {
-		return nil, InstallResult{}, err
+		return nil, err
 	}
-	if s.target.Version == lpa.V2 {
-		entries, receipt, err := s.client.ProcessEvent(ctx, event, options)
-		return eventList(entries), installOutcome(receipt, err), err
-	}
-	rpm.TargetPort = s.target.Port
-	result, err := s.client.ProcessManagementEvent(ctx, event, options, rpm)
-	if result == nil {
-		return nil, InstallResult{}, err
-	}
-	return eventList(result.Events), managementOutcome(result, err), err
+	return s.client.ProcessEvent(ctx, event, options)
 }

@@ -12,7 +12,7 @@ import (
 )
 
 type RPMOutcome struct {
-	Action   string
+	Action   RPMAction
 	ICCID    string
 	Code     int
 	Profiles []*sgp22.ProfileInfo
@@ -73,16 +73,16 @@ func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPM
 		outcome := RPMOutcome{Action: commands[i].Action, ICCID: commands[i].ICCID}
 		var code *bertlv.TLV
 		if term := entry.First(bertlv.Universal.Primitive(2)); term != nil {
-			outcome.Action = "terminated"
+			outcome.Action = RPMTerminated
 			code = term
 		} else {
 			switch outcome.Action {
-			case "enable", "disable", "delete":
-				op := map[string]uint64{"enable": 49, "disable": 50, "delete": 51}[outcome.Action]
-				code = entry.Select(bertlv.ContextSpecific.Constructed(op), bertlv.ContextSpecific.Primitive(0))
-			case "updateMetadata":
+			case RPMEnable, RPMDisable, RPMDelete:
+				op := map[RPMAction]sgp22.ProfileOperation{RPMEnable: sgp22.EnableProfile, RPMDisable: sgp22.DisableProfile, RPMDelete: sgp22.DeleteProfile}[outcome.Action]
+				code = entry.Select(bertlv.ContextSpecific.Constructed(uint64(op)), bertlv.ContextSpecific.Primitive(0))
+			case RPMUpdateMetadata:
 				code = entry.First(bertlv.ContextSpecific.Primitive(42))
-			case "list":
+			case RPMList:
 				var profiles sgp22v3.ProfileInfoListResponse
 				response := entry.Select(bertlv.ContextSpecific.Constructed(45), bertlv.ContextSpecific.Constructed(45))
 				if response == nil {
@@ -99,14 +99,14 @@ func decodeRPMResult(result *bertlv.TLV, id []byte, commands []RPMCommand) (*RPM
 			default:
 				return out, nil, sgp22.ErrUnexpectedTag
 			}
-			if outcome.Action != "list" && outcome.ICCID != "" {
+			if outcome.Action != RPMList && outcome.ICCID != "" {
 				field := entry.First(sgp22.TagICCID)
 				if field == nil || sgp22.ICCID(field.Value).String() != outcome.ICCID {
 					return out, nil, errors.New("RPM result ICCID mismatch")
 				}
 			}
 		}
-		if code != nil || outcome.Action != "list" {
+		if code != nil || outcome.Action != RPMList {
 			if err := code.UnmarshalValue(wire.UnmarshalInt(&outcome.Code)); err != nil {
 				return out, nil, err
 			}

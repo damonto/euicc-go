@@ -11,7 +11,7 @@ import (
 
 // DeviceCapabilities maps supported features to their highest supported version.
 type DeviceCapabilities struct {
-	FormFactor byte // 0 removable, 1 non-removable
+	FormFactor sgp22.FormFactor
 	CATClasses []bool
 	Releases   map[sgp22.Capability][3]byte
 	NAI        *[3]byte
@@ -21,7 +21,7 @@ func (caps DeviceCapabilities) MarshalBERTLV() (*bertlv.TLV, error) {
 	if _, ok := caps.Releases[sgp22.CRL]; ok {
 		return nil, fmt.Errorf("unknown device capability %d", sgp22.CRL)
 	}
-	if caps.FormFactor > 1 || len(caps.CATClasses) > 39 {
+	if caps.FormFactor > sgp22.FormFactorFixed || len(caps.CATClasses) > 39 {
 		return nil, fmt.Errorf("invalid terminal capabilities")
 	}
 	classes, err := bertlv.MarshalValue(bertlv.ContextSpecific.Primitive(12), primitive.MarshalNamedBits(caps.CATClasses))
@@ -37,7 +37,7 @@ func (caps DeviceCapabilities) MarshalBERTLV() (*bertlv.TLV, error) {
 	encoded.Children = slices.Insert(encoded.Children, len(caps.Releases),
 		bertlv.NewValue(bertlv.ContextSpecific.Primitive(11), []byte{3, 1, 0}),
 		classes,
-		bertlv.NewValue(bertlv.ContextSpecific.Primitive(13), []byte{caps.FormFactor}),
+		bertlv.NewValue(bertlv.ContextSpecific.Primitive(13), []byte{byte(caps.FormFactor)}),
 	)
 	return encoded, nil
 }

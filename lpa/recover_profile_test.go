@@ -41,12 +41,12 @@ func (f *recoveryFixture) Remove(_ context.Context, eid, iccid string) error {
 	return f.removeErr
 }
 
-func (f *recoveryFixture) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler) error {
+func (f *recoveryFixture) Transmit(ctx context.Context, req bertlv.Marshaler, res bertlv.Unmarshaler) error {
 	switch op := req.(type) {
 	case *sgp22.GetEuiccDataRequest:
 		return res.UnmarshalBERTLV(children(constructed(62), value(bertlv.Application.Primitive(26), make([]byte, 16))))
 	case *sgp22v3.AuthenticateServerRequest:
-		if f.challenges == 1 && (op.ContextKind != 2 || op.ICCID.String() != f.record.ICCID) {
+		if f.challenges == 1 && (op.ContextKind != sgp22v3.ContextProfileRecovery || op.ICCID.String() != f.record.ICCID) {
 			return errors.New("recovery context missing")
 		}
 	case *sgp22v3.VerifyProfileRecoveryRequest:
@@ -56,7 +56,7 @@ func (f *recoveryFixture) Transmit(req bertlv.Marshaler, res bertlv.Unmarshaler)
 		f.verified = true
 		return res.UnmarshalBERTLV(children(constructed(98), value(primitive(0), nil)))
 	}
-	return f.downloadFixture.Transmit(req, res)
+	return f.downloadFixture.Transmit(ctx, req, res)
 }
 
 func (f *recoveryFixture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -119,7 +119,7 @@ func TestRecoverProfileCleanupFailure(t *testing.T) {
 	client := f.client()
 	client.APDU, client.HTTP.Client.Transport = f, f
 	result, err := client.RecoverProfile(t.Context(), f, sgp22.ICCID(make([]byte, 10)), f.options())
-	if result == nil || result.Valid() != nil || !errors.Is(err, ErrRecoveryCleanup) || !errors.Is(err, f.removeErr) || f.cleared {
+	if result == nil || !result.Installed || result.Installation.Valid() != nil || !errors.Is(err, ErrRecoveryCleanup) || !errors.Is(err, f.removeErr) || f.cleared {
 		t.Fatalf("receipt %v error %v cleared %t", result, err, f.cleared)
 	}
 }

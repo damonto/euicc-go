@@ -32,7 +32,7 @@ func TestRPMConsentDetails(t *testing.T) {
 	}
 	update := commands[2]
 	encoded, _ := name.Bytes()
-	if update.ICCID != iccid || len(update.DeletedTags) != 2 || len(update.MetadataUpdates) != 1 || update.MetadataUpdates[0].Text != "New name" || !bytes.Equal(update.MetadataUpdates[0].Encoded, encoded) {
+	if update.ICCID != iccid || len(update.DeletedTags) != 2 || len(update.MetadataUpdates) != 1 || update.MetadataUpdates[0].Text == nil || *update.MetadataUpdates[0].Text != "New name" || !bytes.Equal(update.MetadataUpdates[0].Encoded, encoded) {
 		t.Fatalf("metadata: %+v", update)
 	}
 	for _, detail := range []*bertlv.TLV{

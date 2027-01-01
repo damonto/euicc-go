@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/lpa"
+	"github.com/damonto/euicc-go/sgp22"
 )
 
 type testCard struct {
@@ -20,15 +21,17 @@ type testCard struct {
 	failRead       bool
 }
 
-func (c *testCard) FreeStorageBytes() (uint64, error) { return 8192, nil }
-func (c *testCard) EID() (string, error)              { return "89012345678012345678901234567890", nil }
-func (c *testCard) Profiles() ([]app.Profile, error) {
+func (c *testCard) FreeStorageBytes(context.Context) (uint64, error) { return 8192, nil }
+func (c *testCard) EID(context.Context) (string, error) {
+	return "89012345678012345678901234567890", nil
+}
+func (c *testCard) Profiles(context.Context) ([]app.Profile, error) {
 	if c.failRead {
 		return nil, errors.New("no channel")
 	}
 	return slices.Clone(c.rows), nil
 }
-func (c *testCard) Profile(id string) (app.Profile, error) {
+func (c *testCard) Profile(ctx context.Context, id string) (app.Profile, error) {
 	for _, p := range c.rows {
 		if p.ICCID == id {
 			return p, nil
@@ -40,14 +43,14 @@ func (c *testCard) Switch(_ context.Context, id string, enable bool) (*byte, err
 	c.writes++
 	for i, p := range c.rows {
 		if p.ICCID == id && enable {
-			c.rows[i].State = "enabled"
+			c.rows[i].State = sgp22.ProfileEnabled
 		} else {
-			c.rows[i].State = "disabled"
+			c.rows[i].State = sgp22.ProfileDisabled
 		}
 	}
 	return nil, nil
 }
-func (c *testCard) Rename(id, name string) error {
+func (c *testCard) Rename(ctx context.Context, id, name string) error {
 	c.writes++
 	for i, p := range c.rows {
 		if p.ICCID == id {
@@ -67,7 +70,7 @@ type testBackend struct {
 }
 
 func (b *testBackend) Discover(context.Context) ([]app.Device, error) { return b.devices, b.err }
-func (b *testBackend) Open(t app.Target) (app.Session, error) {
+func (b *testBackend) Open(ctx context.Context, t app.Target) (app.Session, error) {
 	b.target = t
 	return b.card, nil
 }
@@ -94,10 +97,10 @@ func clearText(m *model) tea.Cmd {
 func setup(t *testing.T) (*model, *testCard) {
 	t.Helper()
 	card := &testCard{rows: []app.Profile{
-		{ICCID: "8900000000000000001", Name: "Home", State: "enabled"},
-		{ICCID: "8900000000000000002", Name: "Travel", State: "disabled"},
+		{ICCID: "8900000000000000001", Name: "Home", State: sgp22.ProfileEnabled},
+		{ICCID: "8900000000000000002", Name: "Travel", State: sgp22.ProfileDisabled},
 	}}
-	m := newModel(&testBackend{devices: []app.Device{{Driver: "ccid", Device: "Reader 0"}}, card: card})
+	m := newModel(t.Context(), &testBackend{devices: []app.Device{{Driver: "ccid", Device: "Reader 0"}}, card: card})
 	drain(m, m.Init())
 	if m.screen != profilesScreen || len(m.profiles) != 2 {
 		t.Fatalf("initial card view: %s", m.View().Content)
@@ -107,7 +110,7 @@ func setup(t *testing.T) (*model, *testCard) {
 
 func TestRSPVersionSurvivesReconnectAndDeviceChange(t *testing.T) {
 	b := &testBackend{card: &testCard{}}
-	m := newModel(b)
+	m := newModel(t.Context(), b)
 	defer m.cancel()
 	m.version = lpa.V3
 	for _, reader := range []string{"first", "first", "second"} {
@@ -152,7 +155,7 @@ func TestDiscoveryActionStartsWithV2(t *testing.T) {
 	defer m.cancel()
 	m.screen, m.version = profilesScreen, lpa.V2
 	press(m, 's')
-	if m.install == nil || !m.install.discovery {
+	if m.install == nil || m.install.operation != discoveryOperation {
 		t.Fatal("v2 discovery action did not start")
 	}
 }
@@ -181,15 +184,15 @@ func TestSwitchConfirmationAndReadbackFailure(t *testing.T) {
 	}
 	card.failRead = false
 	drain(m, typeText(m, "r"))
-	if m.stale || card.writes != 1 || m.profiles[m.cursor].ICCID != card.rows[1].ICCID || m.profiles[m.cursor].State != "enabled" {
+	if m.stale || card.writes != 1 || m.profiles[m.cursor].ICCID != card.rows[1].ICCID || m.profiles[m.cursor].State != sgp22.ProfileEnabled {
 		t.Fatal("refresh lost target or repeated write")
 	}
 }
 
 type lostReplyCard struct{ *testCard }
 
-func (c lostReplyCard) Rename(id, name string) error {
-	if err := c.testCard.Rename(id, name); err != nil {
+func (c lostReplyCard) Rename(ctx context.Context, id, name string) error {
+	if err := c.testCard.Rename(ctx, id, name); err != nil {
 		return err
 	}
 	return errors.New("response lost")
@@ -199,7 +202,7 @@ func TestWriteErrorRefreshesActualCardState(t *testing.T) {
 	m, card := setup(t)
 	m.conn.card = lostReplyCard{card}
 	m.detail = m.profiles[0]
-	drain(m, m.write("rename", "New name"))
+	drain(m, m.write(renameAction, "New name"))
 	if m.screen != profilesScreen || m.stale || card.writes != 1 || m.visible()[m.cursor].Nickname != "New name" || !strings.Contains(m.notice, "response lost") {
 		t.Fatal(m.View().Content)
 	}
@@ -208,7 +211,7 @@ func TestWriteErrorRefreshesActualCardState(t *testing.T) {
 func TestQuitBeforeQueuedWrite(t *testing.T) {
 	m, card := setup(t)
 	m.detail = m.profiles[0]
-	write := m.write("rename", "New name")
+	write := m.write(renameAction, "New name")
 	typeText(m, "q")
 	r := write().(foregroundReply)
 	if !errors.Is(r.err, context.Canceled) || card.writes != 0 {
@@ -229,7 +232,7 @@ func (b *waitingDiscovery) Discover(ctx context.Context) ([]app.Device, error) {
 
 func TestQuitCancelsDeviceScan(t *testing.T) {
 	b := &waitingDiscovery{started: make(chan struct{})}
-	m := newModel(b)
+	m := newModel(t.Context(), b)
 	defer m.cancel()
 	done := make(chan tea.Msg, 1)
 	scan := m.Init()
@@ -274,7 +277,7 @@ func TestRenamePreservesIdentityAndQuitWaits(t *testing.T) {
 
 func TestManualQMIAndSlot(t *testing.T) {
 	b := &testBackend{card: &testCard{}, err: errors.New("pcsc offline")}
-	m := newModel(b)
+	m := newModel(t.Context(), b)
 	drain(m, m.Init())
 	if m.screen != devicesScreen || !strings.Contains(m.View().Content, "pcsc offline") {
 		t.Fatal(m.View().Content)
@@ -295,7 +298,7 @@ func TestManualQMIAndSlot(t *testing.T) {
 	drain(m, m.key(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}))
 	drain(m, typeText(m, "2"))
 	drain(m, press(m, tea.KeyEnter))
-	if b.target.Driver != "qmi" || b.target.Device.Device != "/dev/cdc-wdm0" || b.target.Slot != 2 {
+	if b.target.Driver != app.DriverQMI || b.target.Device.Device != "/dev/cdc-wdm0" || b.target.Slot != 2 {
 		t.Fatalf("wrong target: %+v", b.target)
 	}
 }
