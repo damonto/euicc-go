@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
 	"github.com/damonto/euicc-go/sgp22"
 )
@@ -22,9 +23,12 @@ func (m *model) profilePane(width, height int) []string {
 	case renameScreen:
 		lines = []string{m.paint(styleTitle, profileName(m.detail))}
 		lines = append(lines, m.field("ICCID", m.detail.ICCID, width)...)
-		lines = append(lines, "", m.paint(styleAccent, "New nickname"), m.inputLine(clean(m.input), width))
+		lines = append(lines, "", m.paint(styleAccent, "New nickname"), m.inputLine(m.input, width))
+		if len(lines) > height {
+			lines = lines[len(lines)-height:]
+		}
 	case confirmScreen:
-		lines = m.profileConfirmation(width)
+		lines = m.scrollPane(m.profileConfirmation(width, height), height, m.confirmOffset)
 	}
 	lines = lines[:min(height, len(lines))]
 	for i, line := range lines {
@@ -37,14 +41,21 @@ func profileName(p app.Profile) string {
 	return clean(cmp.Or(p.Nickname, p.Name, shorten(p.ICCID), "Unnamed profile"))
 }
 
-func profileState(state sgp22.ProfileState) string {
+func iccidTail(id string) string {
+	if len(id) <= 4 {
+		return clean(id)
+	}
+	return "…" + clean(id[len(id)-4:])
+}
+
+func profileState(state sgp22.ProfileState) (icon, label string) {
 	switch state {
 	case sgp22.ProfileEnabled:
-		return "● Enabled"
+		return "●", "Enabled"
 	case sgp22.ProfileDisabled:
-		return "○ Disabled"
+		return "○", "Disabled"
 	default:
-		return "· Unknown"
+		return "·", "Unknown"
 	}
 }
 
@@ -53,7 +64,24 @@ func (m *model) stateLabel(state sgp22.ProfileState) string {
 	if state == sgp22.ProfileEnabled {
 		role = styleGood
 	}
-	return m.paint(role, profileState(state))
+	icon, label := profileState(state)
+	return m.paint(role, icon+" "+label)
+}
+
+type browserLayout struct {
+	list, inspector, height int
+}
+
+func (m *model) browserLayout(width, height int) browserLayout {
+	if m.screen == filterScreen || m.filter != "" {
+		height--
+	}
+	layout := browserLayout{list: width, height: height}
+	if m.screen == profilesScreen && width >= 68 && height >= 5 {
+		layout.list = min(50, width*2/5-1)
+		layout.inspector = width - layout.list - dividerWidth
+	}
+	return layout
 }
 
 func (m *model) profileBrowser(width, height int) []string {
@@ -62,119 +90,122 @@ func (m *model) profileBrowser(width, height int) []string {
 	switch {
 	case m.screen == filterScreen:
 		rows, cursor = m.matchingProfiles(m.input), 0
-		lines = append(lines, m.inputLine(clean(m.input), width))
+		lines = append(lines, m.inputLine(m.input, width))
 	case m.filter != "":
-		lines = append(lines, m.paint(styleAccent, "Filter  ")+clip(clean(m.filter), max(1, width-8)))
+		lines = append(lines, pair(m.paint(styleAccent, "/ ")+clean(m.filter), m.paint(styleMuted, "Esc Clear"), width))
 	}
-
-	if m.stale || m.busy == openingCard {
-		return lines // The status area reports progress or the reconnect action.
+	layout := m.browserLayout(width, height)
+	if layout.height <= 0 || m.stale || m.busy == openingCard {
+		return lines
 	}
 	if len(rows) == 0 {
-		message := "No profiles installed."
 		if len(m.profiles) > 0 {
-			message = "No matching profiles."
+			return append(lines, m.paint(styleMuted, "No matching profiles."))
 		}
-		lines = append(lines, m.paint(styleMuted, message))
-		return lines[:min(height, len(lines))]
+		lines = append(lines, m.paint(styleTitle, "No profiles installed."))
+		if m.screen != filterScreen {
+			lines = append(lines, "", m.paint(styleAccent, "a")+"  Download with activation code", m.paint(styleAccent, "g")+"  Use default SM-DP+")
+		}
+		return lines
 	}
 
 	cursor = min(max(0, cursor), len(rows)-1)
-	area := height - len(lines)
-	if area <= 0 {
-		return lines[:height]
-	}
-	split := inspectorFits(width, area) && m.screen != filterScreen
-	listWidth := width
-	if split {
-		listWidth = width * 2 / 5
-	}
-
-	enabled := 0
-	for _, p := range m.profiles {
-		if p.State == sgp22.ProfileEnabled {
-			enabled++
-		}
-	}
-	summary := fmt.Sprintf("%d installed · %d enabled", len(m.profiles), enabled)
-	if len(rows) != len(m.profiles) {
-		summary = fmt.Sprintf("%d of %d profiles", len(rows), len(m.profiles))
-	}
-	list := []string{}
-	if area >= 4 {
-		list = append(list, m.paint(styleTitle, summary), "")
-	}
-	if area >= 3 && listWidth >= 22 {
-		list = append(list, m.paint(styleMuted, profileColumns(listWidth, "", "PROFILE", "STATE", "PROVIDER", "ICCID", split)))
-	}
-
-	first, last := window(len(rows), cursor, area-len(list))
-	for i := first; i < last; i++ {
-		p := rows[i]
-		marker, state := " ", profileState(p.State)
-		if i == cursor {
-			marker = "▸"
-		} else if listWidth >= 22 {
-			state = m.stateLabel(p.State)
-		}
-		name := profileName(p)
-		if p.Port != nil {
-			name = fmt.Sprintf("P%d · %s", *p.Port, name)
-		}
-		row := profileColumns(listWidth, marker, name, state, clean(p.Provider), shorten(p.ICCID), split)
-		if i == cursor {
-			row = m.paint(styleSelected, fit(row, listWidth))
-		}
-		list = append(list, row)
-	}
-	if !split {
+	list := m.profileList(rows, cursor, layout.list, layout.height)
+	if layout.inspector == 0 {
 		return append(lines, list...)
 	}
 
-	rightWidth := width - listWidth - 3
-	selected := rows[cursor]
-	preview := m.inspectorPane(selected, rightWidth, area)
-	for i := 0; i < min(area, max(len(list), len(preview))); i++ {
-		var left, right string
-		if i < len(list) {
-			left = list[i]
+	preview := m.inspectorPane(rows[cursor], layout.inspector, layout.height)
+	return append(lines, m.columns(list, preview, layout.list, layout.height)...)
+}
+
+func (m *model) profileList(rows []app.Profile, cursor, width, height int) []string {
+	var lines []string
+	if height >= 3 {
+		enabled, unknown := 0, false
+		for _, p := range m.profiles {
+			if p.State == sgp22.ProfileEnabled {
+				enabled++
+			} else if p.State != sgp22.ProfileDisabled {
+				unknown = true
+			}
 		}
-		if i < len(preview) {
-			right = preview[i]
+		title := m.paint(styleTitle, "Installed") + " " + m.paint(styleMuted, fmt.Sprint(len(m.profiles)))
+		if len(rows) != len(m.profiles) {
+			title = fmt.Sprintf("%d of %d", len(rows), len(m.profiles))
 		}
-		lines = append(lines, fit(left, listWidth)+m.paint(styleRule, " │ ")+clip(right, rightWidth))
+		count := m.paint(styleMuted, "○ 0 enabled")
+		if enabled > 0 {
+			count = m.paint(styleGood, fmt.Sprintf("● %d enabled", enabled))
+		} else if unknown {
+			count = m.paint(styleMuted, "· Unknown")
+		}
+		if width < 24 {
+			count = ""
+		}
+		lines = append(lines, pair(title, count, width))
+		if height >= 7 && len(rows) != height-1 {
+			lines = append(lines, "")
+		}
+	}
+
+	// Spend spare rows on providers first, then on space between entries.
+	room := height - len(lines)
+	twoLines := width >= 16 && room >= 2*len(rows)
+	spaced := twoLines && room >= 3*len(rows)-1
+	first, last := window(len(rows), cursor, room)
+	for i := first; i < last; i++ {
+		if spaced && i > first {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.profileRow(rows[i], width, i == cursor, twoLines)...)
 	}
 	return lines
 }
 
-// Narrow lists give their space to the profile name and state. In a split
-// layout the adjacent preview already identifies the card profile in full.
-func profileColumns(width int, marker, name, state, provider, id string, split bool) string {
-	if width < 22 {
-		return clip(fmt.Sprintf("%1s %s %s", marker, strings.SplitN(state, " ", 2)[0], name), width)
+func (m *model) profileRow(p app.Profile, width int, selected, twoLines bool) []string {
+	name, tail := profileName(p), iccidTail(p.ICCID)
+	if p.Port != nil {
+		name = fmt.Sprintf("P%d · %s", *p.Port, name)
 	}
-	hasID := !split && width >= 42
-	hasProvider := width >= 64 || (split && width >= 48)
-	nameWidth := width - 2 - 2 - 10
-	if hasID {
-		nameWidth -= 12
+	edge := " "
+	primary, secondary, active := stylePlain, styleMuted, styleGood
+	if selected {
+		edge = "▎"
+		if m.theme == nil {
+			edge = "▸"
+		}
+		primary, secondary, active = styleSelected, styleSelectedMuted, styleSelectedGood
 	}
-	var providerWidth int
-	if hasProvider {
-		providerWidth = min(24, nameWidth/3)
-		nameWidth -= providerWidth + 2
+	state := secondary
+	if p.State == sgp22.ProfileEnabled {
+		state = active
 	}
-	row := fmt.Sprintf("%1s %s  %s", marker, fit(name, nameWidth), fit(state, 10))
-	if hasProvider {
-		row += "  " + fit(provider, providerWidth)
+	icon, _ := profileState(p.State)
+	line := m.paint(primary, edge+" ") + m.paint(state, icon+" ")
+	if width < 19 {
+		tail = ""
 	}
-	if hasID {
-		row += "  " + id
+	provider := clean(p.Provider)
+	room := width - 4
+	end := " " + tail + " "
+	if !twoLines && width >= 42 && provider != "" {
+		end = " " + fit(provider, min(24, width/3)) + end
 	}
-	return clip(row, width)
+	line += m.paint(primary, fit(name, room-ansi.StringWidth(end))) + m.paint(secondary, end)
+	if !twoLines {
+		return []string{line}
+	}
+	indent := "    "
+	if selected && m.theme != nil {
+		indent = "▎   "
+	}
+	return []string{line, m.paint(primary, indent) + m.paint(secondary, fit(cmp.Or(provider, "—"), room))}
 }
 
-func (m *model) profileConfirmation(width int) []string {
+func (m *model) profileConfirmation(width, height int) []string {
+	margin := min(8, max(0, (width-52)/4))
+	width -= 2 * margin
 	title, role := "Enable this profile?", styleAccent
 	switch m.action {
 	case deleteAction:
@@ -185,14 +216,35 @@ func (m *model) profileConfirmation(width int) []string {
 	case disableAction:
 		title, role = "Disable this profile?", styleWarn
 	}
-	lines := []string{m.paint(role, title), m.paint(styleTitle, profileName(m.detail))}
-	lines = append(lines, m.field("ICCID", m.detail.ICCID, width)...)
+	lines := m.wrapText(role, title, width)
+	add := func(label string, p app.Profile) {
+		if height >= 10 {
+			lines = append(lines, "")
+		}
+		name := m.paint(styleTitle, profileName(p))
+		if height < 7 {
+			lines = append(lines, pair(name, m.stateLabel(p.State), width))
+		} else {
+			provider := clip(clean(p.Provider), width/2)
+			lines = append(lines, m.heading(label, width), pair(name, m.paint(styleMuted, provider), width))
+		}
+		lines = append(lines, m.field("ICCID", p.ICCID, width)...)
+	}
+	label := "Selected profile"
+	if m.action == enableAction {
+		label = "To enable"
+	}
+	add(label, m.detail)
 	if m.action == enableAction {
 		for _, p := range m.profiles {
 			if p.State == sgp22.ProfileEnabled && p.ICCID != m.detail.ICCID {
-				lines = append(lines, m.paint(styleMuted, "Currently enabled")+"  "+profileName(p))
-				lines = append(lines, m.field("ICCID", p.ICCID, width)...)
+				add("Currently enabled", p)
 			}
+		}
+	}
+	for i, s := range lines {
+		if s != "" {
+			lines[i] = strings.Repeat(" ", margin) + s
 		}
 	}
 	return lines

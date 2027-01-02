@@ -59,3 +59,31 @@ func TestProfileMetadataPreservesReportedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileFieldOrderAndSections(t *testing.T) {
+	p := Profile{
+		Port: new(byte(1)),
+		Metadata: &ProfileMetadata{
+			PolicyRules: &PolicyRules{DeletionNotAllowed: true},
+			IconType:    "PNG", IconBase64: new("data"),
+		},
+	}
+	labels := func(fields []InfoField) []string {
+		var result []string
+		for _, field := range fields {
+			result = append(result, field.Label)
+		}
+		return result
+	}
+	want := []string{"ICCID", "State", "Name", "Nickname", "Provider", "Class", "ISD-P AID", "eSIM port", "Policy rules", "Icon type", "Icon (base64)"}
+	if got := labels(ProfileFields(p)); !slices.Equal(got, want) {
+		t.Fatalf("flat field order: %v", got)
+	}
+	groups := GroupProfileFields(p)
+	if got := labels(groups[RawFields]); !slices.Equal(got, []string{"ISD-P AID", "Icon (base64)"}) {
+		t.Fatalf("raw fields: %v", got)
+	}
+	if got := groups[PolicyFields]; !slices.Equal(got, []InfoField{{"Policy rules", "deletion not allowed"}}) {
+		t.Fatalf("policy fields: %v", got)
+	}
+}

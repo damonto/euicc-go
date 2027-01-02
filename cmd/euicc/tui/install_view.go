@@ -6,55 +6,41 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/damonto/euicc-go/cmd/euicc/app"
-	"github.com/damonto/euicc-go/driver/iso7816"
 	"github.com/damonto/euicc-go/lpa"
-	"github.com/damonto/euicc-go/sgp22"
 )
-
-func (m *model) installKeys() []string {
-	f := m.install
-	switch f.page {
-	case identityPage:
-		if m.target.MEP == iso7816.SEP {
-			return []string{"Enter Continue", "F2 Change form factor", "Ctrl+U Clear", "Esc Cancel"}
-		}
-	case progressPage:
-		return []string{"Esc Cancel", "q Quit"}
-	case activationPage:
-		return []string{"Tab/⇧Tab Field", "Enter Continue", "Ctrl+U Clear", "Esc Cancel"}
-	case consentPage:
-		return []string{"y Confirm", "n Reject", "↑↓ Scroll", "Esc Postpone"}
-	case eventsPage:
-		if len(f.outcome.Events) == 0 {
-			return []string{"Esc Profiles"}
-		}
-		return []string{"↑↓ Select", "Enter Open event", "Esc Profiles"}
-	case outcomePage:
-		keys := []string{"↑↓ Scroll", "Enter Profiles"}
-		if f.pendingNotification() != nil {
-			keys = append(keys, "s Send notifications")
-		}
-		return keys
-	}
-	return []string{"Enter Continue", "Ctrl+U Clear", "Esc Cancel"}
-}
 
 func (m *model) installPane(width, height int) []string {
 	if width < 1 || height < 1 {
 		return nil
 	}
+	layout := m.install.layout(width, height)
+	lines := m.installBody(layout.width, layout.height)
+	lines = lines[:min(len(lines), layout.height)]
+	for i, line := range lines {
+		lines[i] = clip(line, layout.width)
+	}
+	if layout.sidebar > 0 {
+		return m.columns(m.downloadSteps(layout.sidebar, height), lines, layout.sidebar, height)
+	}
+	if layout.height < height {
+		return append(m.downloadSteps(width, 1), lines...)
+	}
+	return lines
+}
+
+func (m *model) installBody(width, height int) []string {
 	f := m.install
-	var lines []string
 	switch f.page {
 	case activationPage:
-		lines = m.downloadFields(width, height)
+		return m.downloadFields(width, height)
+	case identityPage:
+		return m.identityFields(width, height)
 	case matchingPage, codePage:
-		lines = m.installCodePrompt(width, height)
-	case serverPage, identityPage, recoveryPage, transferByICCIDPage, destinationEIDPage, destinationTACPage:
+		return m.installCodePrompt(width, height)
+	case serverPage, recoveryPage, transferByICCIDPage, destinationEIDPage, destinationTACPage:
 		label, hint := "SM-DS hostname", "Leave blank to use the root SM-DS configured on this card."
 		value := f.input
 		if f.page == destinationEIDPage {
@@ -69,37 +55,33 @@ func (m *model) installPane(width, height int) []string {
 		if f.page == recoveryPage {
 			label, hint = "Recover profile", "Enter the ICCID deleted from this card during device change."
 		}
-		if f.page == identityPage {
-			label, hint = "Device identity · removable eUICC", "Enter the device’s 8-digit TAC or 15-digit IMEI."
-			if m.target.MEP != iso7816.SEP || f.device.Capabilities.V3.FormFactor == sgp22.FormFactorFixed {
-				label = "Device identity · fixed eUICC"
-			}
-			value = strings.Repeat("•", min(width, utf8.RuneCountInString(value)))
+		if height == 1 {
+			return []string{m.inputLine(value, width)}
 		}
-		lines = []string{m.paint(styleTitle, label), m.inputLine(value, width)}
+		lines := []string{m.paint(styleTitle, label), m.inputLine(value, width)}
 		if f.status != "" {
-			lines = append(lines, m.paint(styleWarn, clean(f.status)))
+			lines = append(lines, m.wrapText(styleWarn, f.status, width)...)
 		}
 		if height > len(lines)+1 {
-			lines = append(lines, "", m.paint(styleMuted, hint))
+			lines = append(lines, "")
+			lines = append(lines, m.wrapText(styleMuted, hint, width)...)
 		}
+		return lines
 	case progressPage:
-		lines = m.installProgress(width, height)
-	case consentPage:
-		rows := m.consentLines(width)
-		first := min(f.consentOffset, max(0, len(rows)-height))
-		lines = rows[first:]
+		return m.installProgress(width, height)
+	case consentPage, outcomePage:
+		return m.scrollPane(m.installText(width), height, f.offset)
 	case eventsPage:
-		lines = m.discoveryEvents(width, height)
-	case outcomePage:
-		rows := m.outcomeLines(width)
-		first := min(f.consentOffset, max(0, len(rows)-height))
-		lines = rows[first:]
+		return m.discoveryEvents(width, height)
 	}
-	for i, line := range lines {
-		lines[i] = clip(line, width)
+	return nil
+}
+
+func (m *model) installText(width int) []string {
+	if m.install.page == consentPage {
+		return m.consentLines(width)
 	}
-	return lines[:min(len(lines), max(0, height))]
+	return m.outcomeLines(width)
 }
 
 func (m *model) outcomeLines(width int) []string {
@@ -113,7 +95,7 @@ func (m *model) outcomeLines(width int) []string {
 	if !f.outcome.Installed && (f.operation == rpmOperation || f.operation == pollOperation || len(f.outcome.RPM) > 0) && f.failure == nil {
 		title = fmt.Sprintf("Received %d signed RPM results", len(f.outcome.RPM))
 	} else if f.outcome.Installed {
-		title, role = "✓  Profile installed", styleGood
+		title, role = "Profile installed", styleGood
 	} else if errors.Is(f.failure, lpa.ErrStateUncertain) {
 		title, role = "Card state unconfirmed", styleWarn
 	} else if errors.Is(f.failure, context.Canceled) {
@@ -128,16 +110,23 @@ func (m *model) outcomeLines(width int) []string {
 	} else if f.failure != nil {
 		title, role = "Operation failed", styleDanger
 	}
-	lines = append(lines, m.paint(role, title))
+	lines = append(lines, m.wrapText(role, title, width)...)
 	details := f.failure
 	if pending := f.pendingNotification(); pending != nil {
-		lines = append(lines, m.paint(styleWarn, "Notification pending"))
+		lines = append(lines, m.wrapText(styleWarn, "Notification pending", width)...)
 		if details == pending {
 			details = errors.Join(pending.WithoutNotification(), pending.Notification)
 		}
 	}
 	if f.status != "" {
-		lines = append(lines, clean(f.status))
+		statusRole := styleGood
+		if f.pendingNotification() != nil {
+			statusRole = styleWarn
+		}
+		lines = append(lines, m.wrapText(statusRole, f.status, width)...)
+	}
+	if f.outcome.Installed {
+		lines = append(lines, m.installedProfile(f.profile, width)...)
 	}
 	if aid := f.outcome.ISDPAID(); len(aid) > 0 {
 		lines = append(lines, m.field("ISD-P AID", aid.String(), width)...)
@@ -145,8 +134,39 @@ func (m *model) outcomeLines(width int) []string {
 	if details != nil && details != titleCause {
 		lines = append(lines, m.field("Details", details.Error(), width)...)
 	}
+	if receipt := f.outcome.Installation; f.outcome.Installed && receipt != nil && receipt.Notification != nil && f.pendingNotification() == nil && f.status == "" {
+		lines = append(lines, "", m.heading("Notification", width), m.paint(styleGood, "✓ Delivered"))
+	}
 	for _, line := range app.RPMResultLines(f.outcome.RPM) {
-		lines = append(lines, clean(line))
+		lines = append(lines, strings.Split(ansi.Hardwrap(clean(line), width, true), "\n")...)
+	}
+	if f.outcome.Installed {
+		lines = append(lines, "")
+		lines = append(lines, m.wrapText(styleMuted, "Return to Profiles to check the new line.", width)...)
+	}
+	return lines
+}
+
+func (m *model) installedProfile(p app.Profile, width int) []string {
+	lines := []string{""}
+	if p.Name != "" && width >= 20 {
+		add := func(prefix, value string, style textStyle) {
+			for _, line := range strings.Split(ansi.Hardwrap(clean(value), width-4, true), "\n") {
+				lines = append(lines, m.paint(style, fit(prefix+line, width)))
+				prefix = "▎   "
+			}
+		}
+		add("▎ ✓ ", p.Name, styleSuccess)
+		if p.Provider != "" {
+			add("▎   ", p.Provider, styleSuccessMuted)
+		}
+		lines = append(lines, "")
+	} else if p.Name != "" {
+		lines = append(lines, m.field("Name", p.Name, width)...)
+		lines = append(lines, m.field("Provider", p.Provider, width)...)
+	}
+	if p.ICCID != "" {
+		lines = append(lines, m.field("ICCID", p.ICCID, width)...)
 	}
 	return lines
 }
@@ -191,21 +211,41 @@ func (m *model) discoveryEvents(width, height int) []string {
 
 func (m *model) consentLines(width int) []string {
 	f := m.install
-	var lines []string
-	lines = append(lines, m.paint(styleTitle, cmp.Or(clean(f.prompt.text), "Install "+cmp.Or(clean(f.prompt.name), "profile")+"?")))
-	lines = append(lines, m.field("ICCID", clean(f.prompt.iccid), width)...)
-	lines = append(lines, m.field("Provider", clean(f.prompt.provider), width)...)
-	if f.host != "" {
-		lines = append(lines, m.field("SM-DP+", f.host, width)...)
+	p := f.prompt
+	lines := m.wrapText(styleTitle, cmp.Or(p.text, "Install this profile?"), width)
+	if p.text == "" && width >= 40 {
+		lines = append(lines, "", m.paint(styleMuted, "Check the details before installing."))
 	}
-	if f.prompt.providerMessage != "" {
-		lines = append(lines, strings.Split(ansi.Hardwrap(f.prompt.providerMessage, max(1, width), true), "\n")...)
+	lines = append(lines, "")
+	field := func(label, value string) {
+		if value != "" {
+			lines = append(lines, m.field(label, value, width)...)
+		}
 	}
-	if f.prompt.class != "" {
-		lines = append(lines, m.field("Class", f.prompt.class, width)...)
+	field("Name", p.name)
+	field("Provider", p.provider)
+	field("ICCID", p.iccid)
+	host := f.host
+	if f.operation == downloadOperation && host == "" {
+		host = "Card default"
 	}
-	if f.prompt.policy != "" {
-		lines = append(lines, m.field("Policy", f.prompt.policy, width)...)
+	field("SM-DP+", host)
+	field("Class", p.class)
+	if p.policy != "" || p.name != "" {
+		heading := "Policy"
+		if p.name == "" {
+			heading = "Commands"
+		}
+		lines = append(lines, "", m.heading(heading, width))
+		if p.policy != "" {
+			lines = append(lines, m.wrapText(styleWarn, p.policy, width)...)
+		} else {
+			lines = append(lines, m.wrapText(styleMuted, "No restrictions reported", width)...)
+		}
+	}
+	if p.providerMessage != "" {
+		lines = append(lines, "")
+		lines = append(lines, strings.Split(ansi.Hardwrap(clean(p.providerMessage), width, true), "\n")...)
 	}
 	return lines
 }

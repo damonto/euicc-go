@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -42,6 +41,7 @@ type model struct {
 	quitting bool
 
 	screen          screen
+	theme           *palette
 	width, height   int
 	cursor          int
 	input           string
@@ -49,6 +49,8 @@ type model struct {
 	busy            foregroundOperation
 	commandID       uint64
 	action          profileAction
+	confirmFrom     screen
+	confirmOffset   int
 	actionsOpen     bool
 	actionCursor    int
 	deleteConfirmed bool
@@ -58,13 +60,12 @@ type model struct {
 	firstScan      bool
 	slots          []int
 	devicePreviews map[app.Target]devicePreview
-	previewCancel  context.CancelFunc
-	previewEpoch   uint64
-	previewPending bool
+	deviceProbe    previewRequest
 
 	profiles    []app.Profile
 	detail      app.Profile
 	filter      string
+	filtered    []app.Profile
 	stale       bool
 	inspector   profileInspector
 	install     *installFlow
@@ -82,6 +83,7 @@ func newModel(parent context.Context, b app.Backend) *model {
 	ctx, cancel := context.WithCancel(parent)
 	return &model{
 		ctx: ctx, cancel: cancel, conn: &connection{backend: b},
+		theme:     initialTheme(),
 		firstScan: true, busy: discoveringDevices, width: 80, height: 24,
 	}
 }
@@ -98,10 +100,29 @@ func Run(ctx context.Context, b app.Backend, input io.Reader, output io.Writer, 
 func (m *model) Init() tea.Cmd { return m.scanDevices() }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// Preview replies can arrive while a foreground command is pending. They
-	// never complete that command or change the active screen.
-	if r, ok := msg.(inspectorReply); ok {
-		m.inspector.receive(r)
+	// Bubble Tea reports the color profile at startup. Query the background
+	// independently of device discovery, including while a form is open.
+	switch msg := msg.(type) {
+	case tea.ColorProfileMsg:
+		if m.theme != nil {
+			return m, tea.RequestBackgroundColor
+		}
+		return m, nil
+	case tea.BackgroundColorMsg:
+		if m.theme != nil && msg.Color != nil {
+			m.theme = darkTheme
+			if !msg.IsDark() {
+				m.theme = lightTheme
+			}
+			m.infoLayout = infoLayout{}
+		}
+		return m, nil
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, m.syncInspector()
+	case inspectorReply:
+		// A preview can finish during a foreground command or an install.
+		m.inspector.receive(msg)
 		return m, m.syncInspector()
 	}
 	cmd := m.update(msg)
@@ -117,14 +138,11 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 	}
 	switch msg := msg.(type) {
 	case previewResult:
-		if msg.epoch != m.previewEpoch {
+		if !m.deviceProbe.finish(msg.epoch) {
 			return nil
 		}
-		m.previewPending = false
 		m.devicePreviews[msg.target] = msg.preview
 		return m.nextPreview()
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
 	case foregroundReply:
 		if msg.id != m.commandID || m.busy == "" {
 			return nil
@@ -151,10 +169,11 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 
 func (m *model) discover() tea.Cmd {
 	m.inspector.reset()
-	m.stopPreviews()
+	m.deviceProbe.stop()
 	m.freeStorage = nil
-	m.target, m.eid, m.filter = app.Target{}, "", ""
+	m.target, m.eid = app.Target{}, ""
 	m.profiles, m.detail = nil, app.Profile{}
+	m.setFilter("")
 	m.notice, m.screen = "", devicesScreen
 	return m.scanDevices()
 }
@@ -163,9 +182,10 @@ func (m *model) choose(d app.Device) tea.Cmd {
 	m.target = app.Target{Device: d}
 	m.slots = nil
 	m.freeStorage = nil
-	m.detail, m.eid, m.filter = app.Profile{}, "", ""
+	m.detail, m.eid = app.Profile{}, ""
+	m.setFilter("")
 	if d.Driver == app.DriverQMI {
-		m.stopPreviews()
+		m.deviceProbe.stop()
 		m.screen = devicesScreen
 		return m.readSlots(d)
 	}
@@ -179,14 +199,46 @@ func (m *model) open(slot int) tea.Cmd {
 		m.notice = err.Error()
 		return nil
 	}
-	m.stopPreviews()
+	m.deviceProbe.stop()
 	t.Version = m.version
 	m.target, m.screen, m.notice = t, profilesScreen, ""
 	return m.openCard(t)
 }
 
+// Committed filters only change when the query or the card snapshot changes.
+// The editor uses matchingProfiles separately to preview an uncommitted query.
+func (m *model) setFilter(query string) {
+	m.filter, m.filtered = query, nil
+	if query != "" {
+		m.filtered = m.matchingProfiles(query)
+	}
+}
+
 func (m *model) visible() []app.Profile {
-	return m.matchingProfiles(m.filter)
+	if m.filter != "" {
+		return m.filtered
+	}
+	return m.profiles
+}
+
+func (m *model) selectedProfile() (app.Profile, bool) {
+	rows := m.visible()
+	if m.cursor < 0 || m.cursor >= len(rows) {
+		return app.Profile{}, false
+	}
+	return rows[m.cursor], true
+}
+
+func (m *model) selectICCID(id string) {
+	m.cursor = 0
+	if id != "" {
+		for i, p := range m.visible() {
+			if p.ICCID == id {
+				m.cursor = i
+				break
+			}
+		}
+	}
 }
 
 func (m *model) matchingProfiles(query string) []app.Profile {
@@ -194,7 +246,7 @@ func (m *model) matchingProfiles(query string) []app.Profile {
 		return m.profiles
 	}
 	filter := strings.ToLower(query)
-	var out []app.Profile
+	out := make([]app.Profile, 0, len(m.profiles))
 	for _, p := range m.profiles {
 		for _, field := range []string{p.ICCID, p.Name, p.Nickname, p.Provider, p.State.String()} {
 			if strings.Contains(strings.ToLower(field), filter) {
@@ -231,26 +283,24 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	if m.actionsOpen {
 		return m.actionsKey(code)
 	}
-	actions := m.actions()
-	if code == tea.KeySpace && len(actions) > 0 {
-		m.actionsOpen = true
-		m.actionCursor = 0
-		return nil
-	}
-	for _, action := range actions {
-		if code == action.key {
-			return action.run()
-		}
-	}
-	if (m.screen == detailScreen || m.screen == cardInfoScreen) && m.scrollInfo(code) {
-		return nil
-	}
 	if m.editing() {
 		return m.edit(key)
 	}
+	if scrollKey(code) {
+		m.scroll(code)
+		return nil
+	}
 	switch m.screen {
 	case devicesScreen:
-		m.move(code, len(m.devices))
+		return m.actionsKey(code)
+	case profilesScreen:
+		if code == tea.KeyEsc && m.filter != "" {
+			p, _ := m.selectedProfile()
+			m.setFilter("")
+			m.selectICCID(p.ICCID)
+			return nil
+		}
+		return m.actionsKey(code)
 	case driverScreen:
 		switch code {
 		case '1', '2':
@@ -268,10 +318,6 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		switch code {
 		case tea.KeyEsc, tea.KeyLeft:
 			m.screen, m.notice = profilesScreen, ""
-		case tea.KeyUp:
-			m.notificationCursor = max(0, m.notificationCursor-1)
-		case tea.KeyDown:
-			m.notificationCursor = min(max(0, len(m.notifications)-1), m.notificationCursor+1)
 		case 'r':
 			return m.showNotifications()
 		case 's':
@@ -286,24 +332,20 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		case 'r':
 			return m.showCardInfo()
 		}
-	case profilesScreen:
-		switch code {
-		case tea.KeyPgUp, tea.KeyPgDown:
-			m.pageInspector(code)
-		case tea.KeyUp, tea.KeyDown:
-			m.move(code, len(m.visible()))
-		}
 	case detailScreen:
 		if code == tea.KeyEsc || code == tea.KeyLeft {
 			m.screen = profilesScreen
+			return nil
 		}
+		return m.actionsKey(code)
 	case confirmScreen:
 		switch code {
 		case tea.KeyEsc, 'n':
-			m.screen = detailScreen
+			m.screen = m.confirmFrom
 		case 'y':
 			if m.action == deleteAction && !m.deleteConfirmed {
 				m.deleteConfirmed = true
+				m.confirmOffset = 0
 				return nil
 			}
 			return m.write(m.action, "")
@@ -312,13 +354,36 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) move(code rune, count int) {
-	if code == tea.KeyUp && m.cursor > 0 {
-		m.cursor--
+func (m *model) scroll(code rune) {
+	switch m.screen {
+	case devicesScreen:
+		m.cursor = moveCursor(code, m.cursor, len(m.devices))
+	case profilesScreen:
+		if code == tea.KeyPgUp || code == tea.KeyPgDown {
+			m.pageInspector(code)
+		} else {
+			m.cursor = moveCursor(code, m.cursor, len(m.visible()))
+		}
+	case notificationsScreen:
+		m.notificationCursor = moveCursor(code, m.notificationCursor, len(m.notifications))
+	case detailScreen, cardInfoScreen:
+		frame := m.frame()
+		m.infoOffset = scrollOffset(code, len(m.infoPage(frame.width).lines), frame.height, m.infoOffset)
+	case confirmScreen:
+		frame := m.frame()
+		lines := m.profileConfirmation(frame.width, frame.height)
+		m.confirmOffset = scrollOffset(code, len(lines), frame.height, m.confirmOffset)
 	}
-	if code == tea.KeyDown && m.cursor+1 < count {
-		m.cursor++
+}
+
+func moveCursor(code rune, cursor, count int) int {
+	switch code {
+	case tea.KeyUp:
+		return max(0, cursor-1)
+	case tea.KeyDown:
+		return min(max(0, count-1), cursor+1)
 	}
+	return cursor
 }
 
 func (m *model) write(action profileAction, name string) tea.Cmd {
@@ -342,7 +407,8 @@ func (m *model) edit(key tea.KeyPressMsg) tea.Cmd {
 	case tea.KeyEnter:
 		switch m.screen {
 		case filterScreen:
-			m.screen, m.filter, m.cursor = profilesScreen, m.input, 0
+			m.setFilter(m.input)
+			m.screen, m.cursor = profilesScreen, 0
 		case renameScreen:
 			return m.write(renameAction, m.input)
 		case slotScreen:
@@ -424,12 +490,4 @@ func editText(value string, key tea.KeyPressMsg) string {
 	default:
 		return value + clean(key.Text)
 	}
-}
-
-func targetLabel(t app.Target) string {
-	v := fmt.Sprintf("%s  %s", strings.ToUpper(string(t.Driver)), t.Device.Device)
-	if t.Driver == app.DriverQMI {
-		v += fmt.Sprintf("  Slot %d", t.Slot)
-	}
-	return v
 }

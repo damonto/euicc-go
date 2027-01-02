@@ -166,10 +166,25 @@ func TestInteractiveInstallCancelAtConsent(t *testing.T) {
 			if !errors.Is(h.m.install.failure, scenario.want) {
 				t.Fatalf("got %v", h.m.install.failure)
 			}
+			if f := h.m.install; f.form != (downloadForm{}) || f.device.TAC != "" || f.prompt.reply != nil {
+				t.Fatal("canceled install still holds inputs or a prompt")
+			}
 			if strings.Contains(h.m.View().Content, "Details") {
 				t.Fatal(h.m.View().Content)
 			}
 		})
+	}
+}
+
+func TestInstallIgnoresLateMessages(t *testing.T) {
+	m, _ := setup(t)
+	m.startInstall(downloadOperation, activationPage)
+	for _, job := range []*installJob{nil, {}} {
+		m.Update(installPrompt{job: job, page: codePage})
+		m.Update(installFinished{job: job, outcome: lpa.ProfileResult{Installed: true}})
+	}
+	if m.install.page != activationPage || m.install.outcome.Installed || m.freeStorage == nil {
+		t.Fatal("stale install messages changed a new form or the card state")
 	}
 }
 

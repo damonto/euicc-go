@@ -92,13 +92,9 @@ type profileSnapshot struct {
 
 func (s profileSnapshot) show(m *model, err error) {
 	m.screen, m.stale = profilesScreen, err != nil
-	m.profiles, m.freeStorage, m.cursor = s.profiles, s.freeStorage, 0
-	for i, p := range m.visible() {
-		if p.ICCID == m.detail.ICCID {
-			m.cursor = i
-			break
-		}
-	}
+	m.profiles, m.freeStorage = s.profiles, s.freeStorage
+	m.setFilter(m.filter)
+	m.selectICCID(m.detail.ICCID)
 }
 
 type cardOpened struct {
@@ -122,7 +118,7 @@ func (r profileChanged) apply(m *model, readErr error) tea.Cmd {
 	if readErr != nil {
 		m.notice = "Profile status unverified. Press r to reconnect. " + errors.Join(r.writeErr, readErr).Error()
 	} else {
-		m.filter = ""
+		m.setFilter("")
 		if r.writeErr != nil {
 			m.notice = r.writeErr.Error()
 		} else {

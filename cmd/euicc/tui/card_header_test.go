@@ -19,8 +19,11 @@ func TestHeaderReportsCurrentCardStorage(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	m, c := setup(t)
 	id, _ := c.EID(t.Context())
-	if !strings.Contains(m.View().Content, "EID "+id+"   Free space 8 KiB") {
-		t.Fatal(m.View().Content)
+	view := m.View().Content
+	_, after, found := strings.Cut(view, "EID "+id)
+	line, _, _ := strings.Cut(after, "\n")
+	if !found || !strings.HasSuffix(line, "Free space 8 KiB") {
+		t.Fatal(view)
 	}
 	card := &storageTestCard{testCard: c}
 	m.conn.card = card
@@ -35,7 +38,7 @@ func TestHeaderReportsCurrentCardStorage(t *testing.T) {
 		t.Fatal(m.View().Content)
 	}
 	m.width = 24
-	_, _, _, header, _ := m.frame()
+	header := m.header(m.frame())
 	wrapped := strings.Join(strings.Fields(strings.Join(header, "")), "")
 	if !strings.Contains(wrapped, id) {
 		t.Fatalf("truncated EID: %q", header)

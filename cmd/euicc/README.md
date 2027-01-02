@@ -50,16 +50,30 @@ A single selectable slot opens directly. When several qualify, choose by their
 physical slot numbers. If the modem cannot report its slots, enter a slot
 number manually.
 
-The card header shows the full EID and the free nonvolatile storage in binary units starting at KiB.
-Move through the profiles with the arrow keys. The right pane loads details for
-the highlighted profile. Use Page Up/Page Down to read longer fields.
-Press Enter for full-screen details, or Space for available
-actions. Move through the actions with the arrow keys and press Enter to choose. The detail
-view offers enable or disable, rename, and deletion for a disabled profile.
-From the list, use `/` to filter, `i` for card information, `n` for the notification
-queue, `a` for an activation code, `s` for SM-DS discovery, and `d` to change devices.
+The card header shows the full EID and free nonvolatile storage in binary units
+starting at KiB. At 80 × 24 the list and profile summary appear side by side.
+The summary follows the highlighted profile and shows identity, network and
+policy information reported by the card. Use Page Up/Page Down for longer
+summaries. Narrow windows collapse to a single list. The TUI adapts to terminals
+that report a light or dark background. Set `NO_COLOR=1` to turn off color.
+
+| From the profile list | Action |
+| --- | --- |
+| ↑ / ↓ | Select a profile |
+| Enter | Open full details, including metadata and raw data |
+| Space | Open the action menu, then use ↑ / ↓ and Enter |
+| `/` / Esc | Filter profiles or clear the active filter |
+| `a` / `g` | Download with an activation code or the card's default SM-DP+ |
+| `e` / `D` | Review enabling or disabling the selected profile |
+| `i` / `n` | View card information or pending notifications |
+| `s` / `d` | Discover profiles via SM-DS or switch devices |
+| `r` / `q` | Refresh the card or quit |
+
 In card and profile details, scroll with ↑/↓ or Page Up/Page Down. Home and End
 jump to the first and last fields. Long identifiers wrap across terminal lines.
+In profile details, `r` jumps to raw data, `n` renames the profile, and `e` or
+`d` opens the enable or disable confirmation. Only disabled profiles can be
+deleted with `x`. Deletion requires two confirmations.
 After a write, the app reads the card again. If the card accepted the change but
 the refresh failed, press `r` to reconnect and verify the result.
 
@@ -82,13 +96,23 @@ euicc notification list
 euicc notification send
 ```
 
-In the TUI, press `g` to download using the default SM-DP+ configured on the card, or press `a` to open the download form. Use Tab to move between the
-SM-DP+ hostname, activation code (matching ID) and optional confirmation code.
-You can also paste a complete LPA code to fill the address and matching ID.
-Press Enter to continue to device identity. Review the profile name, provider,
-ICCID and any policy restrictions before pressing `y` to install. The progress
-bar follows authentication, preparation and installation. If the operator
-requires a missing code, the app prompts for it.
+The TUI download wizard has four steps.
+
+1. **Activation.** Press `a` and paste a full LPA code, or use Tab and Shift+Tab
+   to move between the SM-DP+ hostname, matching ID and confirmation code.
+   Ctrl+U clears the focused field. F3 discards these fields and switches to the
+   card's default SM-DP+. Pressing `g` from the profile list goes there directly.
+2. **Device identity.** Enter an 8-digit TAC or 15-digit IMEI. F2 changes the
+   form factor in SEP mode. F3 returns to activation details. Press Enter to
+   authenticate. The TUI masks the matching ID, confirmation code and device identity.
+3. **Review.** Check the name, provider, full ICCID, operator message and policy.
+   Use ↑/↓, Page Up/Page Down or Home/End for long messages. Press `y` to confirm,
+   `n` to reject or Esc to postpone. The operator may require a second
+   confirmation or an additional code.
+4. **Install.** The progress bar tracks authentication, preparation and writing
+   to the card. If notification delivery is pending, press `s` to retry delivery.
+   Enter returns to the list and refreshes the card after installation. The app
+   selects the new ICCID when available and leaves activation to you.
 
 For CLI downloads, pass the SM-DP+ hostname with `--smdp` and the operator's
 matching ID with `--activation-code`. Omit the matching ID for an order that

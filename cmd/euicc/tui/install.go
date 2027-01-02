@@ -37,9 +37,10 @@ type installFlow struct {
 	stage         lpa.DownloadStage
 	host          string
 	cursor        int
-	consentOffset int
+	offset        int
 	job           *installJob
 	prompt        installPrompt
+	profile       app.Profile
 	outcome       lpa.ProfileResult
 	transferCode  string
 	failure       error
@@ -59,13 +60,15 @@ func (m *model) cancelInstall() {
 func (m *model) installUpdate(msg tea.Msg) tea.Cmd {
 	f := m.install
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
 	case installPrompt:
-		if f.job != msg.job || f.job.ctx.Err() != nil {
+		if f.job == nil || f.job != msg.job || f.job.ctx.Err() != nil {
 			return nil
 		}
-		f.consentOffset = 0
+		f.offset = 0
+		if msg.page == consentPage && (msg.name != "" || msg.iccid != "") {
+			// Keep the profile identity after the prompt and reply channel are released.
+			f.profile = app.Profile{Name: msg.name, Provider: msg.provider, ICCID: msg.iccid}
+		}
 		f.prompt = msg
 		f.page = msg.page
 		f.status, f.input = msg.text, ""
@@ -74,51 +77,66 @@ func (m *model) installUpdate(msg tea.Msg) tea.Cmd {
 			return f.job.listen
 		}
 	case installFinished:
-		if f.job != msg.job {
+		if f.job == nil || f.job != msg.job {
 			return nil
 		}
-		f.job.cancel()
+		f.finish(msg)
 		if msg.outcome.Installed {
 			m.freeStorage = msg.freeStorage
 		}
-		f.job = nil
-		f.consentOffset = 0
-		if msg.transferCode != "" {
-			f.transferCode = msg.transferCode
-		}
-		f.prompt = installPrompt{}
-		f.input, f.status = "", ""
 		if m.quitting {
 			return tea.Quit
 		}
-		if msg.operation == resendOperation {
-			if msg.err != nil {
-				f.status = "Notification delivery failed: " + msg.err.Error()
-			} else {
-				f.status = "Notifications sent."
-				if pending := f.pendingNotification(); pending != nil {
-					f.failure = pending.WithoutNotification()
-				}
-			}
-			f.page = outcomePage
-		} else if msg.requestMatching {
-			f.page = matchingPage
-		} else {
-			f.outcome, f.failure, f.page = msg.outcome, msg.err, outcomePage
-			if msg.err == nil && (msg.operation == discoveryOperation || msg.outcome.Events != nil) {
-				f.cursor, f.page = 0, eventsPage
-			}
-		}
 	case tea.PasteMsg:
 		if f.page == activationPage {
-			f.form.paste(msg.Content, &f.status)
+			f.status = ""
+			if err := f.form.paste(msg.Content); err != nil {
+				f.status = err.Error()
+			}
 		} else if f.editable() {
 			f.input += clean(msg.Content)
+			f.status = ""
 		}
 	case tea.KeyPressMsg:
 		return m.installKey(msg)
 	}
 	return nil
+}
+
+func (f *installFlow) finish(msg installFinished) {
+	f.job.cancel()
+	f.job = nil
+	f.prompt = installPrompt{}
+	f.input, f.status, f.offset = "", "", 0
+	if msg.requestMatching {
+		// Only this retry needs the original order and any prefilled code.
+		f.page = matchingPage
+		return
+	}
+	f.form = downloadForm{}
+	f.page = outcomePage
+	if msg.operation == resendOperation {
+		if msg.err != nil {
+			f.status = "Notification delivery failed: " + msg.err.Error()
+		} else {
+			f.status = "Notifications sent."
+			if pending := f.pendingNotification(); pending != nil {
+				f.failure = pending.WithoutNotification()
+			}
+		}
+		return
+	}
+
+	f.outcome, f.failure, f.transferCode = msg.outcome, msg.err, msg.transferCode
+	if r := msg.outcome.Installation; msg.outcome.Installed && r != nil && r.Notification != nil && len(r.Notification.ICCID) > 0 {
+		f.profile.ICCID = r.Notification.ICCID.String()
+	}
+	if msg.err == nil && (msg.operation == discoveryOperation || msg.outcome.Events != nil) {
+		f.cursor, f.page = 0, eventsPage
+		return
+	}
+	// The outcome and notification retry don't need the device or credentials.
+	f.installRequest = installRequest{operation: f.operation}
 }
 
 func (f *installFlow) editable() bool {
@@ -160,21 +178,20 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 	if f.job != nil && f.job.ctx.Err() != nil {
 		return nil
 	}
-	if f.page == activationPage {
-		fields := downloadFieldCount
-		if f.operation == rpmOperation {
-			fields = confirmationField
+	if f.operation == downloadOperation && code == tea.KeyF3 {
+		switch f.page {
+		case activationPage:
+			// Never send credentials from the form to the card's default server.
+			f.form = downloadForm{}
+			f.host, f.activation, f.page, f.status = "", nil, identityPage, ""
+			return nil
+		case identityPage:
+			f.host, f.activation, f.page, f.status = "", nil, activationPage, ""
+			return nil
 		}
-		switch {
-		case code == tea.KeyTab || code == tea.KeyDown:
-			f.form.focus = (f.form.focus + 1) % fields
-		case shortcutCode(key, tea.ModShift) == tea.KeyTab || code == tea.KeyUp:
-			f.form.focus = (f.form.focus + fields - 1) % fields
-		case code == tea.KeyEnter:
-			return m.installSubmit()
-		default:
-			f.form.setCurrent(editText(*f.form.current(), key))
-		}
+	}
+	if f.page == activationPage && code != tea.KeyEnter {
+		f.editActivation(key)
 		return nil
 	}
 	if f.page == identityPage && code == tea.KeyF2 && m.target.MEP == iso7816.SEP {
@@ -189,17 +206,20 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 		if code == tea.KeyEnter {
 			return m.installSubmit()
 		}
-		f.input = editText(f.input, key)
+		if value := editText(f.input, key); value != f.input {
+			f.input, f.status = value, ""
+		}
+		return nil
+	}
+	if (f.page == consentPage || f.page == outcomePage) && scrollKey(code) {
+		frame := m.frame()
+		layout := f.layout(frame.width, frame.height)
+		f.offset = scrollOffset(code, len(m.installText(layout.width)), layout.height, f.offset)
 		return nil
 	}
 	switch f.page {
 	case consentPage:
 		switch code {
-		case tea.KeyUp:
-			f.consentOffset = max(0, f.consentOffset-1)
-		case tea.KeyDown:
-			_, width, height, _, _ := m.frame()
-			f.consentOffset = min(f.consentOffset+1, max(0, len(m.consentLines(width))-height))
 		case 'y':
 			return f.answer(installAnswer{})
 		case 'n':
@@ -207,10 +227,8 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	case eventsPage:
 		switch code {
-		case tea.KeyUp:
-			f.cursor = max(0, f.cursor-1)
-		case tea.KeyDown:
-			f.cursor = min(max(0, len(f.outcome.Events)-1), f.cursor+1)
+		case tea.KeyUp, tea.KeyDown:
+			f.cursor = moveCursor(code, f.cursor, len(f.outcome.Events))
 		case tea.KeyEnter:
 			if len(f.outcome.Events) > 0 {
 				f.operation, f.event = eventOperation, f.outcome.Events[f.cursor]
@@ -220,11 +238,6 @@ func (m *model) installKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	case outcomePage:
 		switch code {
-		case tea.KeyUp:
-			f.consentOffset = max(0, f.consentOffset-1)
-		case tea.KeyDown:
-			_, w, h, _, _ := m.frame()
-			f.consentOffset = min(max(0, len(m.outcomeLines(w))-h), f.consentOffset+1)
 		case tea.KeyEnter:
 			return m.leaveInstall()
 		case 's':
@@ -241,6 +254,10 @@ func (m *model) leaveInstall() tea.Cmd {
 	refresh := f.outcome.Installed || len(f.outcome.RPM) != 0 || errors.Is(f.failure, lpa.ErrStateUncertain) ||
 		f.page == outcomePage && (f.operation == rpmOperation || f.operation == pollOperation || f.operation == transferOperation)
 	m.install = nil
+	if f.outcome.Installed {
+		m.setFilter("")
+		m.detail = app.Profile{ICCID: f.profile.ICCID}
+	}
 	if refresh {
 		return m.open(m.target.Slot)
 	}
@@ -251,9 +268,18 @@ func (m *model) installSubmit() tea.Cmd {
 	f := m.install
 	switch f.page {
 	case activationPage:
-		if !f.form.submit(f, m.version) {
+		ac, err := f.form.submit(m.version, f.operation == rpmOperation)
+		if err != nil {
+			f.status = err.Error()
 			return nil
 		}
+		f.activation, f.host = ac, ""
+		if ac != nil {
+			// The parsed host can share backing storage with the full LPA code.
+			f.host = strings.Clone(ac.SMDP.Host)
+		}
+		f.page, f.status = identityPage, ""
+		return nil
 	case matchingPage:
 		f.form.matching = strings.TrimSpace(f.input)
 		if f.form.matching == "" {

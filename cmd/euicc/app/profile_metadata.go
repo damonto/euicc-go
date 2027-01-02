@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -32,6 +33,20 @@ type PolicyRules struct {
 	UpdateControl       bool `json:"update_control"`
 	DisablingNotAllowed bool `json:"disabling_not_allowed"`
 	DeletionNotAllowed  bool `json:"deletion_not_allowed"`
+}
+
+func (rules PolicyRules) Summary() string {
+	var flags []string
+	if rules.UpdateControl {
+		flags = append(flags, "update control")
+	}
+	if rules.DisablingNotAllowed {
+		flags = append(flags, "disabling not allowed")
+	}
+	if rules.DeletionNotAllowed {
+		flags = append(flags, "deletion not allowed")
+	}
+	return strings.Join(flags, ", ")
 }
 
 type NotificationConfig struct {
@@ -113,72 +128,93 @@ func profileMetadata(p *sgp22.ProfileInfo) *ProfileMetadata {
 	return m
 }
 
+// ProfileSection identifies a section of the profile detail view.
+type ProfileSection uint8
+
+const (
+	IdentityFields ProfileSection = iota
+	NetworkFields
+	PolicyFields
+	MetadataFields
+	RawFields
+	profileSectionCount
+)
+
+// ProfileFields preserves the original field order for callers using a flat list.
 func ProfileFields(p Profile) []InfoField {
-	fields := []InfoField{{"ICCID", p.ICCID}, {"State", p.State.String()}, {"Name", p.Name}, {"Nickname", p.Nickname}, {"Provider", p.Provider}, {"Class", p.Class}, {"ISD-P AID", p.ISDPAID}}
+	var fields []InfoField
+	profileFields(p, func(_ ProfileSection, label, value string) {
+		fields = append(fields, InfoField{label, value})
+	})
+	return fields
+}
+
+// GroupProfileFields separates variable-length vendor data and icons from
+// the fields used to identify a profile.
+func GroupProfileFields(p Profile) [profileSectionCount][]InfoField {
+	var sections [profileSectionCount][]InfoField
+	profileFields(p, func(section ProfileSection, label, value string) {
+		sections[section] = append(sections[section], InfoField{label, value})
+	})
+	return sections
+}
+
+func profileFields(p Profile, add func(ProfileSection, string, string)) {
+	add(IdentityFields, "ICCID", p.ICCID)
+	add(IdentityFields, "State", p.State.String())
+	add(IdentityFields, "Name", p.Name)
+	add(IdentityFields, "Nickname", p.Nickname)
+	add(NetworkFields, "Provider", p.Provider)
+	add(IdentityFields, "Class", p.Class)
+	add(RawFields, "ISD-P AID", p.ISDPAID)
 	if p.Port != nil {
-		fields = append(fields, InfoField{"eSIM port", fmt.Sprint(*p.Port)})
+		add(IdentityFields, "eSIM port", fmt.Sprint(*p.Port))
 	}
 	m := p.Metadata
 	if m == nil {
-		return fields
+		return
 	}
-	add := func(label, value string) { fields = append(fields, InfoField{label, value}) }
 	if owner := m.Owner; owner != nil {
-		add("Owner MCC", owner.MCC)
-		add("Owner MNC", owner.MNC)
-		add("Owner PLMN (hex)", owner.PLMN)
+		add(NetworkFields, "Owner MCC", owner.MCC)
+		add(NetworkFields, "Owner MNC", owner.MNC)
+		add(NetworkFields, "Owner PLMN (hex)", owner.PLMN)
 		if owner.GID1 != nil {
-			add("GID1 (hex)", *owner.GID1)
+			add(NetworkFields, "GID1 (hex)", *owner.GID1)
 		}
 		if owner.GID2 != nil {
-			add("GID2 (hex)", *owner.GID2)
+			add(NetworkFields, "GID2 (hex)", *owner.GID2)
 		}
 	}
 	if rules := m.PolicyRules; rules != nil {
-		flags := []string{}
-		if rules.UpdateControl {
-			flags = append(flags, "update control")
-		}
-		if rules.DisablingNotAllowed {
-			flags = append(flags, "disabling not allowed")
-		}
-		if rules.DeletionNotAllowed {
-			flags = append(flags, "deletion not allowed")
-		}
-		value := "none"
-		if len(flags) > 0 {
-			value = strings.Join(flags, ", ")
-		}
-		add("Policy rules", value)
+		add(PolicyFields, "Policy rules", cmp.Or(rules.Summary(), "none"))
 	}
 	if m.Notifications != nil && len(m.Notifications) == 0 {
-		add("Notifications", "none")
+		add(MetadataFields, "Notifications", "none")
 	}
 	for _, config := range m.Notifications {
-		add("Notify on "+strings.Join(config.Operations, ", "), config.Address)
+		add(MetadataFields, "Notify on "+strings.Join(config.Operations, ", "), config.Address)
 	}
 	if m.IconType != "" {
-		add("Icon type", m.IconType)
+		add(MetadataFields, "Icon type", m.IconType)
 	}
 	if dp := m.SMDPData; dp != nil {
-		add("SM-DP+ OID", dp.OID)
+		add(RawFields, "SM-DP+ OID", dp.OID)
 		for i, field := range dp.AdditionalFields {
-			add(fmt.Sprintf("SM-DP+ field %d (hex)", i+1), field)
+			add(RawFields, fmt.Sprintf("SM-DP+ field %d (hex)", i+1), field)
 		}
 	}
 	addService := func(label string, entries []ServiceData) {
 		if entries != nil && len(entries) == 0 {
-			add(label, "none")
+			add(MetadataFields, label, "none")
 		}
 		for _, data := range entries {
-			add(label+" OID", data.OID)
-			add(label+" (hex)", data.Data)
+			add(RawFields, label+" OID", data.OID)
+			add(RawFields, label+" (hex)", data.Data)
 		}
 	}
 	addService("Service data", m.ServiceData)
 	addService("Non-stored service data", m.NonStoredServiceData)
 	if m.IconBase64 != nil {
-		add("Icon (base64)", *m.IconBase64)
+		add(RawFields, "Icon (base64)", *m.IconBase64)
 	}
-	return fields
 }

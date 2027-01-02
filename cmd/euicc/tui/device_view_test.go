@@ -61,7 +61,15 @@ func TestRescanDiscardsOldDevicePreview(t *testing.T) {
 	if next != nil || len(m.devicePreviews) != 0 {
 		t.Fatal("old preview revived after refresh")
 	}
-	drain(m, fresh)
+	first := fresh()
+	_, second := m.Update(first)
+	if second == nil {
+		t.Fatal("second preview was not scheduled")
+	}
+	if _, next := m.Update(first); next != nil {
+		t.Fatal("duplicate reply scheduled a concurrent preview")
+	}
+	drain(m, second)
 	if len(m.devicePreviews) != 2 {
 		t.Fatal("missing fresh previews")
 	}
